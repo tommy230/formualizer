@@ -268,12 +268,12 @@
     "sha256": "35340d154d8b39abd9d2a784183ec1ad4903783de21c558249af7736acb50b48"
   },
   "docs-site/content/docs/reference/functions/datetime/edate.mdx": {
-    "date": "2026-12-10",
-    "sha256": "540731cc213ab556eeb7409f0884c1acdd75375a975ce57d944f94f0aae99453"
+    "date": "2026-12-12",
+    "sha256": "c8f31e2b4e8739d2fa3804c1cbc5297c3ac03fee75ca08c23de3f8cc9b403e9f"
   },
   "docs-site/content/docs/reference/functions/datetime/eomonth.mdx": {
-    "date": "2026-12-10",
-    "sha256": "4c0867009d871243e045cf91a9ce797b338846516b15fbd1fb0e1e88f1dfed4d"
+    "date": "2026-12-12",
+    "sha256": "88b3966ecc38b1d39cd91b1db6f89697765baff2465a2e8787786fe2804d566a"
   },
   "docs-site/content/docs/reference/functions/datetime/hour.mdx": {
     "date": "2026-12-10",

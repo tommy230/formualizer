@@ -230,6 +230,17 @@ pub trait Function: Send + Sync + 'static {
         false
     }
 
+    /// For an [`FnCaps::ELEMENTWISE`] function: whether a multi-cell range
+    /// *reference* in a scalar slot stays unlifted (the scalar path then
+    /// answers `#VALUE!`) while a computed array value still lifts.
+    ///
+    /// Excel's Analysis ToolPak date functions behave this way:
+    /// `EOMONTH(A1:A3,0)` is `#VALUE!`, but `EOMONTH(A1:A3+0,0)` and
+    /// `EOMONTH(DATE(y,m,1),0)` over arrays spill one date per element.
+    fn elementwise_lift_refuses_range_reference(&self) -> bool {
+        false
+    }
+
     fn name(&self) -> &'static str;
     fn namespace(&self) -> &'static str {
         ""

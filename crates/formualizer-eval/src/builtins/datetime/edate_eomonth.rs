@@ -40,6 +40,8 @@ fn coerce_to_int(arg: &ArgumentHandle) -> Result<i32, ExcelError> {
 /// - If the target month has fewer days, the day is clamped to that month's last valid day.
 /// - Serials are interpreted and emitted with the workbook's date system (Excel 1900 or Excel 1904).
 /// - A result before serial 0 or after 9999-12-31 returns `#NUM!`.
+/// - An array argument (`EDATE(A1:A3+0,1)`) returns one date per element; a multi-cell range
+///   reference (`EDATE(A1:A3,1)`) returns `#VALUE!`, as in Excel.
 ///
 /// # Examples
 /// ```yaml,sandbox
@@ -74,13 +76,19 @@ pub struct EdateFn;
 /// Variadic: false
 /// Signature: EDATE(arg1: number@scalar, arg2: number@scalar)
 /// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=DateTimeSerial,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}
-/// Caps: PURE
+/// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for EdateFn {
-    func_caps!(PURE);
+    func_caps!(PURE, ELEMENTWISE);
 
     fn name(&self) -> &'static str {
         "EDATE"
+    }
+
+    // Lifts over an array value, but a multi-cell range reference keeps the
+    // Analysis ToolPak `#VALUE!` (`EDATE(A1:A3,1)`).
+    fn elementwise_lift_refuses_range_reference(&self) -> bool {
+        true
     }
 
     fn min_args(&self) -> usize {
@@ -126,6 +134,8 @@ impl Function for EdateFn {
 /// - The returned date is always the month-end date for the target month.
 /// - Serials are interpreted and returned using the workbook's date system (Excel 1900 or Excel 1904).
 /// - A result before serial 0 or after 9999-12-31 returns `#NUM!`.
+/// - An array argument (`EOMONTH(A1:A3+0,0)`) returns one date per element; a multi-cell
+///   range reference (`EOMONTH(A1:A3,0)`) returns `#VALUE!`, as in Excel.
 ///
 /// # Examples
 /// ```yaml,sandbox
@@ -160,13 +170,19 @@ pub struct EomonthFn;
 /// Variadic: false
 /// Signature: EOMONTH(arg1: number@scalar, arg2: number@scalar)
 /// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=DateTimeSerial,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}
-/// Caps: PURE
+/// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for EomonthFn {
-    func_caps!(PURE);
+    func_caps!(PURE, ELEMENTWISE);
 
     fn name(&self) -> &'static str {
         "EOMONTH"
+    }
+
+    // Lifts over an array value, but a multi-cell range reference keeps the
+    // Analysis ToolPak `#VALUE!` (`EOMONTH(A1:A3,0)`).
+    fn elementwise_lift_refuses_range_reference(&self) -> bool {
+        true
     }
 
     fn min_args(&self) -> usize {
@@ -429,6 +445,73 @@ mod tests {
                 eval_month_offset_formula(system, formula),
                 LiteralValue::Number(expected),
                 "{formula} under {system:?}"
+            );
+        }
+    }
+
+    /// Excel: EDATE/EOMONTH lift over an array value (one date per element)
+    /// but answer `#VALUE!` for a multi-cell range reference.
+    #[test]
+    fn edate_eomonth_lift_over_arrays_but_not_range_references() {
+        use crate::engine::{Engine, EvalConfig};
+        let mut engine = Engine::new(TestWorkbook::default(), EvalConfig::default());
+        // A1:A3 = 2025-01-15, 2025-03-31, 2025-05-01.
+        for (row, serial) in [(1, 45672.0), (2, 45747.0), (3, 45778.0)] {
+            engine
+                .set_cell_value("Sheet1", row, 1, LiteralValue::Number(serial))
+                .unwrap();
+        }
+        let formulas = [
+            "=EOMONTH(A1:A3+0,0)",
+            "=EDATE(A1:A3+0,1)",
+            "=EOMONTH(DATE(2025,{1;2},1),{0;1})",
+            "=SUM(EOMONTH(A1:A3*1,0))",
+            "=LET(d,A1:A3+0,EOMONTH(d,0))",
+            "=EOMONTH(A1:A3,0)",
+            "=EDATE(A1:A3,1)",
+            "=LET(r,A1:A3,EOMONTH(r,0))",
+        ];
+        for (i, formula) in formulas.iter().enumerate() {
+            engine
+                .set_cell_formula(
+                    "Sheet1",
+                    10 * (i as u32 + 1),
+                    3,
+                    formualizer_parse::parser::parse(formula).unwrap(),
+                )
+                .unwrap();
+        }
+        engine.evaluate_all().unwrap();
+        let column = |i: usize, n: u32| -> Vec<LiteralValue> {
+            (0..n)
+                .map(|r| {
+                    engine
+                        .get_cell_value("Sheet1", 10 * (i as u32 + 1) + r, 3)
+                        .unwrap_or(LiteralValue::Empty)
+                })
+                .collect()
+        };
+        let nums = |v: &[f64]| {
+            v.iter()
+                .map(|n| LiteralValue::Number(*n))
+                .collect::<Vec<_>>()
+        };
+        // 2025-01-31, 2025-03-31, 2025-05-31
+        assert_eq!(column(0, 3), nums(&[45688.0, 45747.0, 45808.0]));
+        // 2025-02-15, 2025-04-30 (clamped), 2025-06-01
+        assert_eq!(column(1, 3), nums(&[45703.0, 45777.0, 45809.0]));
+        // 2025-01-31 and (Feb + 1 month) 2025-03-31
+        assert_eq!(column(2, 2), nums(&[45688.0, 45747.0]));
+        assert_eq!(column(3, 1), nums(&[45688.0 + 45747.0 + 45808.0]));
+        assert_eq!(column(4, 3), nums(&[45688.0, 45747.0, 45808.0]));
+        for (i, formula) in formulas.iter().enumerate().skip(5) {
+            assert!(
+                matches!(
+                    &column(i, 1)[0],
+                    LiteralValue::Error(e) if e.kind == formualizer_common::ExcelErrorKind::Value
+                ),
+                "{formula}: {:?}",
+                column(i, 2)
             );
         }
     }

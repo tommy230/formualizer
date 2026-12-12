@@ -10,7 +10,8 @@
 //! an axis it has more than one cell on, the element is `#N/A`.
 //!
 //! Only functions declaring [`FnCaps::ELEMENTWISE`] are lifted, and only their
-//! scalar-shaped, by-value parameters. Legacy implicit intersection is not
+//! scalar-shaped, by-value parameters (a function may also refuse to lift a
+//! range reference, see [`Function::elementwise_lift_refuses_range_reference`]). Legacy implicit intersection is not
 //! affected: the workbook loader writes it as an explicit `@`, which yields a
 //! single value before the function sees it.
 
@@ -279,6 +280,15 @@ pub(crate) fn lift_scalar_arguments<'a, 'b, F: Function + ?Sized>(
             // Validation reports the first error without evaluating later
             // arguments; an error before any array leaves the call unlifted.
             Ok(CalcValue::Scalar(LiteralValue::Error(_))) | Err(_) if !any => return None,
+            // A function that refuses a live range reference keeps its
+            // scalar coercion (`#VALUE!`) for one; computed arrays still lift.
+            Ok(value)
+                if multi_cell(&value)
+                    && function.elementwise_lift_refuses_range_reference()
+                    && arg.has_reference_semantics() =>
+            {
+                return None;
+            }
             Ok(value) if multi_cell(&value) => {
                 any = true;
                 operands.push(Some(match value {
