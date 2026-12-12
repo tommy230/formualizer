@@ -479,6 +479,8 @@ impl IndexFn {
 ///   index; this implementation does not match that yet.
 /// - Index arguments coerce like Excel: a blank is `0`, `TRUE` is `1` and numeric text is
 ///   parsed; other text returns `#VALUE!`.
+/// - An array `row_num` or `column_num` (`INDEX(A1:A8,{1;3})`) returns an array of the
+///   selected values, one per element, broadcast like an elementwise call.
 ///
 /// # Examples
 /// ```yaml,sandbox
@@ -546,6 +548,14 @@ impl Function for IndexFn {
         args: &'c [ArgumentHandle<'a, 'b>],
         ctx: &dyn FunctionContext<'b>,
     ) -> Result<crate::traits::CalcValue<'b>, ExcelError> {
+        // An array row_num / column_num selects one value per element, as in
+        // Excel: `INDEX(A1:A8,{1;3})` is `{A1;A3}`.
+        if crate::lift::has_multi_cell_scalar_argument(args, self.arg_schema())
+            && let Some(result) =
+                crate::lift::lift_scalar_arguments(self, self.caps(), args, self.arg_schema(), ctx)
+        {
+            return result;
+        }
         if args.first().is_some_and(|arg| arg.has_reference_operator()) || args.len() == 4 {
             return self.eval(args, ctx);
         }
@@ -562,6 +572,10 @@ impl Function for IndexFn {
     ) -> Option<Result<ReferenceType, ExcelError>> {
         if args.len() < 2 {
             return Some(Err(ExcelError::new(ExcelErrorKind::Value)));
+        }
+        // Array positions select values, not one reference (see `dispatch`).
+        if crate::lift::has_multi_cell_scalar_argument(args, self.arg_schema()) {
+            return None;
         }
         if let Some(areas) = args[0].operator_areas() {
             let base = (|| {
@@ -1856,6 +1870,70 @@ mod tests {
 
         let value = evaluate_formula("=SUM(INDEX(A1:C3,0,2))", &wb).unwrap();
         assert_eq!(value, LiteralValue::Number(15.0));
+    }
+
+    #[test]
+    fn index_lifts_over_array_row_and_column_numbers() {
+        // Excel: an array row_num / column_num selects one value per element
+        // (A1:A8 = 5, 3, 8, 1, 4, 9, 2, 7: rows 1, 3, 5, 7 sum to 19).
+        crate::builtins::load_builtins();
+        let mut wb = TestWorkbook::new();
+        for (r, v) in [
+            (1, 5),
+            (2, 3),
+            (3, 8),
+            (4, 1),
+            (5, 4),
+            (6, 9),
+            (7, 2),
+            (8, 7),
+        ] {
+            wb = wb.with_cell_a1("Sheet1", format!("A{r}"), LiteralValue::Int(v));
+        }
+        for r in 1..=8 {
+            wb = wb.with_cell_a1("Sheet1", format!("B{r}"), LiteralValue::Int(10 * r));
+        }
+        let num = |formula: &str| as_number(&evaluate_formula(formula, &wb).unwrap());
+        assert_eq!(num("=SUM(INDEX(A1:A8,SEQUENCE(4,1,1,2)))"), 19.0);
+        assert_eq!(num("=SUM(INDEX(A1:A8,{1;3;5;7}))"), 19.0);
+        // Both positions lift and broadcast: rows {1;2} x columns {1,2}.
+        let grid = evaluate_formula("=INDEX(A1:B8,{1;2},{1,2})", &wb).unwrap();
+        let LiteralValue::Array(rows) = grid else {
+            panic!("expected array, got {grid:?}");
+        };
+        let rows: Vec<Vec<f64>> = rows
+            .iter()
+            .map(|row| row.iter().map(as_number).collect())
+            .collect();
+        assert_eq!(rows, vec![vec![5.0, 10.0], vec![3.0, 20.0]]);
+        // An array constant source lifts the same way.
+        assert_eq!(num("=SUM(INDEX({1,2;3,4},{1;2},2))"), 6.0);
+        // Each element is checked on its own: an out-of-range position is #REF!.
+        let mixed = evaluate_formula("=INDEX(A1:A8,{1;99})", &wb).unwrap();
+        let LiteralValue::Array(rows) = mixed else {
+            panic!("expected array, got {mixed:?}");
+        };
+        assert_eq!(as_number(&rows[0][0]), 5.0);
+        assert!(matches!(&rows[1][0], LiteralValue::Error(e) if e.kind == ExcelErrorKind::Ref));
+
+        // A zero beside an array position selects the whole (single) row or
+        // column, as in the scalar call.
+        assert_eq!(num("=SUM(INDEX(A1:A8,{1;3},0))"), 13.0);
+        let flat = |formula: &str| -> Vec<f64> {
+            match evaluate_formula(formula, &wb).unwrap() {
+                LiteralValue::Array(rows) => rows.iter().flatten().map(as_number).collect(),
+                other => panic!("{formula}: expected array, got {other:?}"),
+            }
+        };
+        assert_eq!(flat("=INDEX(A1:A8,{1;3},0)"), vec![5.0, 8.0]);
+        assert_eq!(flat("=INDEX({1,2,3},0,{1,3})"), vec![1.0, 3.0]);
+        // A computed source (not a reference) lifts the same way.
+        assert_eq!(flat("=INDEX(A1:A8*10,{1;3})"), vec![50.0, 80.0]);
+        assert_eq!(flat("=INDEX(SEQUENCE(5,1,10,10),{2;4})"), vec![20.0, 40.0]);
+        assert_eq!(
+            num("=SUM(INDEX(B1:B8+A1:A8,{2;8}))"),
+            3.0 + 20.0 + 7.0 + 80.0
+        );
     }
 
     #[test]
