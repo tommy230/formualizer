@@ -306,4 +306,5 @@ mod review_fn_table;
 mod structural_dirty_scaling;
 mod tailed_array_ranges;
 mod tailed_operand_shapes;
+mod unchanged_literal_writes;
 mod whole_row_families;
