@@ -264,6 +264,19 @@ fn parse_numeric_slash_date(text: &str) -> Option<NaiveDate> {
         return None;
     }
 
+    // A four-digit first field is year/month/day (`2024/03/15`,
+    // `DATEVALUE("2011/02/23")` in Excel's documentation); month and day are
+    // then one or two digits.
+    if parts[0].len() == 4 {
+        if parts[1].len() > 2 || parts[2].len() > 2 {
+            return None;
+        }
+        let year = parts[0].parse::<i32>().ok()?;
+        let month = parts[1].parse::<u32>().ok()?;
+        let day = parts[2].parse::<u32>().ok()?;
+        return NaiveDate::from_ymd_opt(year, month, day);
+    }
+
     let month = parts[0].parse::<u32>().ok()?;
     let day = parts[1].parse::<u32>().ok()?;
     let year = parse_excel_year(parts[2])?;
@@ -494,6 +507,10 @@ pub fn parse_excel_datetime_text(input: &str) -> Option<NaiveDateTime> {
 /// serial. Dates use deterministic en-US month/day/year ordering, with no
 /// locale parameter. Date-bearing results honor the selected workbook date
 /// system; time-only results are fractional days in either system.
+///
+/// Text naming a date outside the system's calendar is not a date, as in
+/// Excel: `="1899-12-31"+0` and, in the 1904 system, `="1903-12-31"+0` are
+/// `#VALUE!` (see [`is_excel_calendar_date_for`]).
 pub fn parse_excel_datetime_text_to_serial_for(system: DateSystem, input: &str) -> Option<f64> {
     parse_excel_date_or_datetime_serial_for(system, input)
         .or_else(|| parse_excel_time_text(input).map(|time| time_to_fraction(&time)))
@@ -503,10 +520,12 @@ pub fn parse_excel_datetime_text_to_serial_for(system: DateSystem, input: &str) 
 /// "12:00". DATEVALUE needs the date portion of this same serial.
 pub fn parse_excel_date_or_datetime_serial_for(system: DateSystem, input: &str) -> Option<f64> {
     if let Some(datetime) = parse_excel_datetime_text(input) {
-        return Some(datetime_to_serial_for(system, &datetime));
+        return is_excel_calendar_date_for(system, &datetime.date())
+            .then(|| datetime_to_serial_for(system, &datetime));
     }
     if let Some(date) = parse_excel_date_text(input) {
-        return Some(date_to_serial_for(system, &date));
+        return is_excel_calendar_date_for(system, &date)
+            .then(|| date_to_serial_for(system, &date));
     }
     if system != DateSystem::Excel1900 {
         return None;
@@ -525,6 +544,17 @@ pub fn parse_excel_date_or_datetime_serial_for(system: DateSystem, input: &str) 
         .or_else(|| Some(parse_excel_date_text(&leap_text)?.and_time(NaiveTime::MIN)))?;
     (datetime.date() == NaiveDate::from_ymd_opt(1904, 2, 29)?)
         .then(|| 60.0 + time_to_fraction(&datetime.time()))
+}
+
+/// Whether `date` lies on the system's calendar: 1900-01-01 (serial 1) or
+/// 1904-01-01 (serial 0) through 9999-12-31. Earlier dates would encode as
+/// zero or negative serials, which Excel never reads from date text.
+pub fn is_excel_calendar_date_for(system: DateSystem, date: &NaiveDate) -> bool {
+    let first_day = match system {
+        DateSystem::Excel1900 => NaiveDate::from_ymd_opt(1900, 1, 1),
+        DateSystem::Excel1904 => NaiveDate::from_ymd_opt(1904, 1, 1),
+    };
+    first_day.is_some_and(|first| *date >= first) && *date <= EXCEL_MAX_DATE
 }
 
 /// Return the final whole-day serial supported by Excel's calendar.
@@ -1130,11 +1160,50 @@ mod tests {
         // oracle: lo-verified. Arithmetic follows en-US m/d/y, unlike DATEVALUE's
         // separately retained legacy fallbacks.
         assert_eq!(parse_excel_date_text("15/01/2003"), None);
-        assert_eq!(parse_excel_date_text("2003/1/1"), None);
+        // Excel en-US reads a four-digit first field as year/month/day
+        // (`DATEVALUE("2011/02/23")` in Microsoft's documentation).
+        assert_eq!(
+            parse_excel_date_text("2003/1/1"),
+            NaiveDate::from_ymd_opt(2003, 1, 1)
+        );
+        assert_eq!(
+            parse_excel_date_text("2024/03/15"),
+            NaiveDate::from_ymd_opt(2024, 3, 15)
+        );
+        assert_eq!(parse_excel_date_text("2024/003/15"), None);
+        assert_eq!(parse_excel_date_text("2023/02/29"), None);
         assert_eq!(parse_excel_datetime_text("1/1/03T12:00"), None);
         assert_eq!(
             parse_excel_datetime_text("2003-01-01T12:00"),
             Some(datetime(2003, 1, 1, 12, 0))
+        );
+    }
+
+    #[test]
+    fn temporal_text_outside_the_calendar_is_not_a_serial() {
+        for (system, text) in [
+            (DateSystem::Excel1900, "1899-12-31"),
+            (DateSystem::Excel1900, "12/31/1899"),
+            (DateSystem::Excel1900, "1899-12-31 12:00"),
+            (DateSystem::Excel1904, "1903-12-31"),
+        ] {
+            assert_eq!(
+                parse_excel_datetime_text_to_serial_for(system, text),
+                None,
+                "{system:?} {text}"
+            );
+        }
+        assert_eq!(
+            parse_excel_datetime_text_to_serial_for(DateSystem::Excel1900, "1900-01-01"),
+            Some(1.0)
+        );
+        assert_eq!(
+            parse_excel_datetime_text_to_serial_for(DateSystem::Excel1904, "1904-01-01"),
+            Some(0.0)
+        );
+        assert_eq!(
+            parse_excel_datetime_text_to_serial_for(DateSystem::Excel1900, "9999-12-31"),
+            Some(2958465.0)
         );
     }
 

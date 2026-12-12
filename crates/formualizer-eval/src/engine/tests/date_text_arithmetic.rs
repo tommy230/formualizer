@@ -174,7 +174,6 @@ fn invalid_date_time_text_remains_value_error() {
         "=\"123-456\"+0",
         "=\"03-01-01\"+0",
         "=\"15/01/2003\"+0",
-        "=\"2003/1/1\"+0",
         "=\"1/1/03T12:00\"+0",
     ];
 
@@ -388,5 +387,43 @@ fn only_the_1900_system_has_the_phantom_leap_day() {
             "the 1904 system starts after the phantom day",
             Expected::Error(ExcelErrorKind::Value),
         );
+    }
+}
+
+/// Excel en-US reads a four-digit first field of a slash date as
+/// year/month/day, and date text before the system's first day names no
+/// serial (`#VALUE!`), in arithmetic, VALUE, DATEVALUE and the date functions.
+#[test]
+fn year_first_slash_dates_and_pre_epoch_text() {
+    use DateSystem::{Excel1900, Excel1904};
+    let value = Expected::Error(ExcelErrorKind::Value);
+    for (system, formula, expected) in [
+        (Excel1900, "=\"2003/1/1\"+0", Expected::Number(37622.0)),
+        (Excel1900, "=\"2024/03/15\"+0", Expected::Number(45366.0)),
+        (
+            Excel1900,
+            "=DATEVALUE(\"2011/02/23\")=40597",
+            Expected::Boolean(true),
+        ),
+        (
+            Excel1900,
+            "=DATEDIF(\"2024/03/15\",2958465,\"d\")",
+            Expected::Number(2913099.0),
+        ),
+        (
+            Excel1904,
+            "=\"2024/03/15\"+0",
+            Expected::Number(45366.0 - 1462.0),
+        ),
+        (Excel1900, "=\"1899-12-31\"+0", value),
+        (Excel1900, "=VALUE(\"12/31/1899\")", value),
+        (Excel1900, "=DATEVALUE(\"1899-12-31\")", value),
+        (Excel1900, "=DATEDIF(\"1899-12-31\",2958465,\"d\")", value),
+        (Excel1900, "=DATEDIF(1,\"1899-12-31\",\"md\")", value),
+        (Excel1900, "=\"1900-01-01\"+0", Expected::Number(1.0)),
+        (Excel1904, "=\"1903-12-31\"+0", value),
+        (Excel1904, "=\"1904-01-01\"+0", Expected::Number(0.0)),
+    ] {
+        assert_expected(system, formula, "excel", expected);
     }
 }

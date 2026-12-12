@@ -45,8 +45,10 @@ pub fn to_number_lenient(value: &LiteralValue) -> Result<f64, ExcelError> {
 ///
 /// Where Excel 2609 errors but Google Sheets reads the text, this follows
 /// Sheets (#576): ISO text with a `T` separator (`"1999-10-26T00:00"`) is a
-/// date, and a date before the epoch (`"1/1/1899"`) is its negative serial,
-/// which the date functions then reject with #NUM! (Excel: #VALUE!).
+/// date. A date before the epoch (`"1/1/1899"`) is not, as in Excel: it is
+/// `#VALUE!` in arithmetic and the date functions.
+///
+/// Text naming the 1900 date system's fictitious 1900-02-29 is serial 60.
 pub(crate) fn date_text_serial(system: DateSystem, text: &str) -> Option<f64> {
     if !text.bytes().any(|b| b.is_ascii_digit()) {
         return None;
