@@ -14916,7 +14916,7 @@
     "shortSummary": "Returns the value or reference at a 1-based row and column within an array or range.",
     "signature": "=INDEX(array, row_num, [column_num], [area_num])",
     "typeName": "IndexFn",
-    "uniqueShare": 0.8061797752808989,
+    "uniqueShare": 0.8188976377952756,
     "variadic": false
   },
   "reference-fns/indirect": {
