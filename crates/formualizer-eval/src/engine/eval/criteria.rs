@@ -31,7 +31,8 @@
 //! predicates (empty text, wildcards, booleans, errors, blanks), a 1x1
 //! range, numeric text equality over a column containing numbers or date
 //! text,
-//! ranges of different heights or past the sheet's last row,
+//! ranges of different heights or past the sheet's last row, a target
+//! range holding an error (a matched error cell is the result),
 //! a lane layout the mask path would read differently, a criterion whose
 //! evaluation fails, and `COUNTIF` whose criterion matches an empty cell
 //! (it counts logical cells past the data).
@@ -496,6 +497,14 @@ where
             .target_lane
             .get_or_init(|| {
                 let v = self.criteria_view(ds, index.target?, sheet)?;
+                // A matched error cell in the target is the result (SUMIF
+                // and AVERAGEIF propagate it), which a number lane cannot
+                // express: a target holding any error declines to the walk.
+                if v.try_for_each_error_piece(4096, &mut |lane| Ok(lane.null_count() < lane.len()))
+                    .ok()?
+                {
+                    return None;
+                }
                 let mut values = Vec::with_capacity(index.rows);
                 let mut valid = Vec::with_capacity(index.rows);
                 for &(start, len) in &index.chunks {

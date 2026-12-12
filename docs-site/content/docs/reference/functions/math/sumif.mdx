@@ -31,7 +31,8 @@ Excel requires a reference for the optional result range, where Formualizer can 
    matches text cells holding that date; `&lt;&gt;` and ordering criteria do not read date text.
  - If `sum_range` is omitted, matching cells from `range` are summed.
  - Criteria support operators like `"&gt;10"` and wildcard text patterns.
- - Cells that do not coerce to numbers in the sum target contribute `0`.
+ - Cells that do not coerce to numbers in the sum target contribute `0`; an error in a
+   matched sum cell is returned.
 
 ## Examples
 

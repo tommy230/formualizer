@@ -474,6 +474,40 @@ fn match_cells(
     Ok(mask.finish())
 }
 
+/// The first error held by a selected cell of column `col` of the summed
+/// (or averaged) range within one row chunk, top to bottom.
+///
+/// Excel's SUMIF(S) and AVERAGEIF(S) return the error of a matched sum-range
+/// cell (`=SUMIF(A1:A3,">0",B1:B3)` with `B2 = #DIV/0!` and `A2 > 0` is
+/// `#DIV/0!`); errors in rows the criteria reject are ignored. `numeric_col`
+/// is the chunk's number lane (`None` when the column holds no number): rows
+/// that are numbers there cannot hold an error, so an all-numeric lane skips
+/// the scan. `mask` selects rows; `None` selects every row.
+fn first_selected_error(
+    view: &crate::engine::range_view::RangeView<'_>,
+    numeric_col: Option<&Float64Array>,
+    mask: Option<&BooleanArray>,
+    row_start: usize,
+    row_len: usize,
+    col: usize,
+) -> Option<ExcelError> {
+    if numeric_col.is_some_and(|c| c.null_count() == 0) {
+        return None;
+    }
+    let scan_len = mask.map_or(row_len, |m| row_len.min(m.len()));
+    (0..scan_len).find_map(|i| {
+        if mask.is_some_and(|m| !(m.is_valid(i) && m.value(i)))
+            || numeric_col.is_some_and(|c| i < c.len() && c.is_valid(i))
+        {
+            return None;
+        }
+        match view.get_cell(row_start + i, col) {
+            LiteralValue::Error(e) => Some(e),
+            _ => None,
+        }
+    })
+}
+
 /// One aggregate for one predicate per criteria pair (`preds`, in argument
 /// order; a criterion's parse error is reported where the walk reaches it).
 fn eval_if_core<'a, 'b>(
@@ -634,6 +668,15 @@ fn eval_if_core<'a, 'b>(
             .map(|_| std::cell::OnceCell::new())
             .collect();
         let mut poll = WorkPoll::new(ctx.cancellation_token());
+        // Whether the summed range holds any error at all, decided once from
+        // its error lanes, so that a range without errors never scans cells
+        // for one.
+        let sum_has_error = match sum_view.as_ref() {
+            Some(view) if agg_type != AggregationType::Count => {
+                view.try_for_each_error_piece(4096, &mut |lane| Ok(lane.null_count() < lane.len()))?
+            }
+            _ => false,
+        };
         let mut visited_rows = 0usize;
         for res in driver.iter_row_chunks() {
             let cs = res?;
@@ -826,6 +869,21 @@ fn eval_if_core<'a, 'b>(
                             let target_col = sum_slices
                                 .as_ref()
                                 .and_then(|cols| cols.get(c).and_then(|a| a.as_ref()));
+                            if sum_has_error
+                                && let Some(sv) = sum_view.as_ref()
+                                && let Some(e) = first_selected_error(
+                                    sv,
+                                    target_col.map(|tc| tc.as_ref()),
+                                    Some(&mask),
+                                    row_start,
+                                    row_len,
+                                    c,
+                                )
+                            {
+                                return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
+                                    e,
+                                )));
+                            }
                             if let Some(tc) = target_col {
                                 let selected = Float64Array::from_iter(tc.iter().enumerate().map(
                                     |(i, value)| {
@@ -861,6 +919,21 @@ fn eval_if_core<'a, 'b>(
                             let target_col = sum_slices
                                 .as_ref()
                                 .and_then(|cols| cols.get(c).and_then(|a| a.as_ref()));
+                            if sum_has_error
+                                && let Some(sv) = sum_view.as_ref()
+                                && let Some(e) = first_selected_error(
+                                    sv,
+                                    target_col.map(|tc| tc.as_ref()),
+                                    None,
+                                    row_start,
+                                    row_len,
+                                    c,
+                                )
+                            {
+                                return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
+                                    e,
+                                )));
+                            }
                             if let Some(tc) = target_col {
                                 if let Some(slot) = contributions.get_mut(c) {
                                     *slot = tc.clone();
@@ -949,7 +1022,8 @@ pub struct AverageIfFn;
 /// - An equality criterion for a date or number (`"10/26/1999"`, `"36459"`, `36459`) also
 ///   matches text cells holding that date; `<>` and ordering criteria do not read date text.
 /// - Criteria support comparison operators and wildcard text patterns.
-/// - Non-numeric values in the averaged cells are ignored.
+/// - Non-numeric values in the averaged cells are ignored; an error in a matched averaged cell
+///   is returned.
 /// - If no cells match, `AVERAGEIF` returns `#DIV/0!`.
 ///
 /// # Examples
@@ -1062,7 +1136,8 @@ pub struct SumIfFn;
 ///   matches text cells holding that date; `<>` and ordering criteria do not read date text.
 /// - If `sum_range` is omitted, matching cells from `range` are summed.
 /// - Criteria support operators like `">10"` and wildcard text patterns.
-/// - Cells that do not coerce to numbers in the sum target contribute `0`.
+/// - Cells that do not coerce to numbers in the sum target contribute `0`; an error in a
+///   matched sum cell is returned.
 ///
 /// # Examples
 ///
@@ -1287,6 +1362,7 @@ pub struct SumIfsFn; // SUMIFS(sum_range, criteria_range1, criteria1, ...)
 /// - The first argument is always the sum target range.
 /// - Criteria are supplied in `(criteria_range, criteria)` pairs.
 /// - The target and criteria ranges must have the same dimensions.
+/// - An error in a matched sum cell is returned.
 ///
 /// # Examples
 ///
@@ -1500,6 +1576,7 @@ pub struct AverageIfsFn;
 /// - The first argument is the average target range.
 /// - Criteria are supplied in `(criteria_range, criteria)` pairs.
 /// - If no numeric cells match, the function returns `#DIV/0!`.
+/// - An error in a matched averaged cell is returned.
 ///
 /// # Examples
 ///
