@@ -31,6 +31,11 @@ use formualizer_macros::func_caps;
 
 mod legacy;
 mod regression;
+mod scaling;
+#[cfg(test)]
+mod tests_median_stdev;
+
+use scaling::{mul_pow2, scaled_sum_sq_dev};
 
 pub(crate) fn scalar_like_value(arg: &ArgumentHandle<'_, '_>) -> Result<LiteralValue, ExcelError> {
     Ok(match arg.value()? {
@@ -62,9 +67,10 @@ pub(crate) fn cumulative_flag(arg: &ArgumentHandle<'_, '_>) -> Result<bool, Exce
 
 /// Collect numeric inputs applying Excel statistical semantics:
 /// - Range references: include only numeric cells; skip text, logical, blank. Errors propagate.
-/// - Direct scalar arguments: attempt numeric coercion (so TRUE/FALSE, numeric text are included if
-///   coerce_num succeeds). Non-numeric text is ignored (Excel would treat a direct non-numeric text
-///   argument as #VALUE! in some contexts; covered by TODO for finer parity).
+/// - Direct scalar arguments: TRUE/FALSE coerce; text coerces as an arithmetic operand (numeric
+///   text, then date/time text as a serial in the workbook's date system) and is #VALUE! otherwise,
+///   as in Excel (`=MEDIAN(1,"abc")` and `=STDEV.S(1,"abc")` are #VALUE!; text inside ranges stays
+///   ignored).
 fn collect_numeric_stats(args: &[ArgumentHandle]) -> Result<Vec<f64>, ExcelError> {
     let mut out = Vec::new();
     for a in args {
@@ -114,6 +120,13 @@ fn collect_numeric_stats(args: &[ArgumentHandle]) -> Result<Vec<f64>, ExcelError
             let v = scalar_like_value(a)?;
             match v {
                 LiteralValue::Error(e) => return Err(e),
+                LiteralValue::Text(_) => {
+                    out.push(crate::coercion::to_arithmetic_number_with_locale(
+                        &v,
+                        &a.locale(),
+                        a.date_system(),
+                    )?)
+                }
                 other => {
                     if let Ok(n) = coerce_num(&other) {
                         out.push(n);
@@ -236,7 +249,24 @@ pub(crate) fn median(nums: &mut [f64]) -> Result<f64, ExcelError> {
         Ok(nth_smallest(nums, mid))
     } else {
         let (lo, hi) = adjacent_smallest(nums, mid - 1);
-        Ok((lo + hi) / 2.0)
+        midpoint(lo, hi)
+    }
+}
+
+/// `(lo + hi) / 2`, falling back to `lo / 2 + hi / 2` when the sum overflows
+/// (`MEDIAN(1E308,1E308)` is 1E308, never inf). A midpoint that underflows
+/// from below (`(-5E-324 + 0) / 2`) rounds to `-0.0`; `+ 0.0` clears the sign
+/// (Excel has no negative zero) and leaves every other finite value unchanged.
+fn midpoint(lo: f64, hi: f64) -> Result<f64, ExcelError> {
+    let v = (lo + hi) / 2.0;
+    if v.is_finite() {
+        return Ok(v + 0.0);
+    }
+    let v = lo / 2.0 + hi / 2.0;
+    if v.is_finite() {
+        Ok(v + 0.0)
+    } else {
+        Err(ExcelError::new_num())
     }
 }
 
@@ -840,14 +870,13 @@ impl Function for StdevSample {
                 ExcelError::from_error_string("#DIV/0!"),
             )));
         }
-        let mean = nums.iter().sum::<f64>() / (n as f64);
-        let mut ss = 0.0;
-        for &v in &nums {
-            let d = v - mean;
-            ss += d * d;
-        }
-        Ok(crate::traits::CalcValue::Scalar(LiteralValue::Number(
+        // Power-of-two rescaled, mean-refined two-pass sum of squares: no
+        // overflow at 1E308 or underflow at 1E-300, and exactly 0 for
+        // identical values (0.1,0.1,0.1).
+        let (ss, e) = scaled_sum_sq_dev(&nums);
+        Ok(finite_number_or_num(mul_pow2(
             (ss / ((n - 1) as f64)).sqrt(),
+            e,
         )))
     }
 }
@@ -929,15 +958,11 @@ impl Function for StdevPop {
                 ExcelError::from_error_string("#DIV/0!"),
             )));
         }
-        let mean = nums.iter().sum::<f64>() / (n as f64);
-        let mut ss = 0.0;
-        for &v in &nums {
-            let d = v - mean;
-            ss += d * d;
-        }
-        Ok(crate::traits::CalcValue::Scalar(LiteralValue::Number(
-            (ss / (n as f64)).sqrt(),
-        )))
+        // Power-of-two rescaled, mean-refined two-pass sum of squares: no
+        // overflow at 1E308 or underflow at 1E-300, and exactly 0 for
+        // identical values (0.1,0.1,0.1).
+        let (ss, e) = scaled_sum_sq_dev(&nums);
+        Ok(finite_number_or_num(mul_pow2((ss / (n as f64)).sqrt(), e)))
     }
 }
 
@@ -1018,14 +1043,13 @@ impl Function for VarSample {
                 ExcelError::from_error_string("#DIV/0!"),
             )));
         }
-        let mean = nums.iter().sum::<f64>() / (n as f64);
-        let mut ss = 0.0;
-        for &v in &nums {
-            let d = v - mean;
-            ss += d * d;
-        }
-        Ok(crate::traits::CalcValue::Scalar(LiteralValue::Number(
-            ss / ((n - 1) as f64),
+        // Power-of-two rescaled, mean-refined two-pass sum of squares: no
+        // overflow at 1E308 or underflow at 1E-300, and exactly 0 for
+        // identical values (0.1,0.1,0.1).
+        let (ss, e) = scaled_sum_sq_dev(&nums);
+        Ok(finite_number_or_num(mul_pow2(
+            mul_pow2(ss / ((n - 1) as f64), e),
+            e,
         )))
     }
 }
@@ -1107,14 +1131,13 @@ impl Function for VarPop {
                 ExcelError::from_error_string("#DIV/0!"),
             )));
         }
-        let mean = nums.iter().sum::<f64>() / (n as f64);
-        let mut ss = 0.0;
-        for &v in &nums {
-            let d = v - mean;
-            ss += d * d;
-        }
-        Ok(crate::traits::CalcValue::Scalar(LiteralValue::Number(
-            ss / (n as f64),
+        // Power-of-two rescaled, mean-refined two-pass sum of squares: no
+        // overflow at 1E308 or underflow at 1E-300, and exactly 0 for
+        // identical values (0.1,0.1,0.1).
+        let (ss, e) = scaled_sum_sq_dev(&nums);
+        Ok(finite_number_or_num(mul_pow2(
+            mul_pow2(ss / (n as f64), e),
+            e,
         )))
     }
 }
