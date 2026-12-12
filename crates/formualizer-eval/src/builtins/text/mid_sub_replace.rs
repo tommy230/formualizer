@@ -397,19 +397,7 @@ fn to_text<'a, 'b>(arg: &ArgumentHandle<'a, 'b>) -> Result<String, ExcelError> {
 /// argument (`"2.5"` -> 2) and other text is `#VALUE!` (parsing it as an
 /// integer turned `"x"` into 0).
 fn number_like<'a, 'b>(arg: &ArgumentHandle<'a, 'b>) -> Result<i64, ExcelError> {
-    match scalar_like_value(arg)? {
-        LiteralValue::Error(e) => Err(e),
-        other => {
-            let n = crate::builtins::utils::coerce_num(&other)?;
-            if n.is_nan() {
-                Err(ExcelError::new_value())
-            } else {
-                // `as` saturates, so huge counts stay huge (and are bounded
-                // by each caller) instead of wrapping.
-                Ok(n.trunc() as i64)
-            }
-        }
-    }
+    super::text_count_arg(scalar_like_value(arg)?)
 }
 
 pub fn register_builtins() {
@@ -535,5 +523,53 @@ mod tests {
             .unwrap()
             .into_literal();
         assert_eq!(out, LiteralValue::Text("hYYlo".into()));
+    }
+
+    fn eval_formula(formula: &str) -> LiteralValue {
+        crate::builtins::load_builtins();
+        let engine =
+            crate::engine::Engine::new(TestWorkbook::new(), crate::engine::EvalConfig::default());
+        crate::interpreter::Interpreter::new(&engine, "Sheet1")
+            .evaluate_ast(&formualizer_parse::parser::parse(formula).unwrap())
+            .map_or_else(LiteralValue::Error, |value| value.into_literal())
+    }
+
+    #[test]
+    fn replace_appends_past_the_end_and_reads_counts_as_numbers() {
+        let text = |s: &str| LiteralValue::Text(s.into());
+        for (formula, expected) in [
+            // A start past the end appends `new_text`.
+            ("=REPLACE(\"abcdef\",10,3,\"Z\")", text("abcdefZ")),
+            ("=REPLACE(\"abc\",4,0,\"x\")", text("abcx")),
+            ("=REPLACE(\"\",5,1,\"x\")", text("x")),
+            ("=REPLACE(\"abc\",1E300,1,\"x\")", text("abcx")),
+            // Numeric text is a number, truncated like one.
+            ("=REPLACE(\"abcdef\",\"2.9\",\" 2\",\"Z\")", text("aZdef")),
+            ("=MID(\"abcdef\",\"2\",\"3.5\")", text("bcd")),
+            ("=LEFT(\"abcdef\",\"2.0\")", text("ab")),
+            ("=FIND(\"c\",\"abcabc\",\"4\")", LiteralValue::Int(6)),
+            ("=SUBSTITUTE(\"a_a_a\",\"a\",\"b\",\"2\")", text("a_b_a")),
+        ] {
+            assert_eq!(eval_formula(formula), expected, "{formula}");
+        }
+        // Other text is #VALUE!, not 0.
+        for formula in [
+            "=REPLACE(\"abc\",1,\"bad\",\"x\")",
+            "=REPLACE(\"abc\",\"bad\",1,\"x\")",
+            "=MID(\"abc\",\"x\",1)",
+            "=LEFT(\"abc\",\"x\")",
+            "=RIGHT(\"abc\",\"x\")",
+            "=SEARCH(\"a\",\"abc\",\"x\")",
+        ] {
+            assert!(
+                matches!(eval_formula(formula), LiteralValue::Error(ref e) if e.kind == formualizer_common::ExcelErrorKind::Value),
+                "{formula}: {:?}",
+                eval_formula(formula)
+            );
+        }
+        assert_eq!(
+            eval_formula("=IFERROR(REPLACE(\"abc\",1,\"bad\",\"x\"),\"caught\")"),
+            text("caught")
+        );
     }
 }

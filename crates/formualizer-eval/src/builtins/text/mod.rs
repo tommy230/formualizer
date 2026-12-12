@@ -127,6 +127,27 @@ fn delimiters_value(
     ))
 }
 
+/// An Excel count or position argument (LEFT, RIGHT, MID, REPLACE and
+/// SUBSTITUTE counts, FIND and SEARCH starts): numbers truncate toward zero,
+/// numeric text coerces like any number argument (`"2.5"` is 2) and other
+/// text is `#VALUE!`. Parsing text as an integer instead turned `"2.5"` and
+/// `"x"` alike into 0 and rejected `"2.0"` and `" 2"`.
+fn text_count_arg(value: LiteralValue) -> Result<i64, ExcelError> {
+    match value {
+        LiteralValue::Error(e) => Err(e),
+        other => {
+            let n = crate::builtins::utils::coerce_num(&other)?;
+            if n.is_nan() {
+                Err(ExcelError::new_value())
+            } else {
+                // `as` saturates, so huge counts stay huge (and are bounded
+                // by each caller) instead of wrapping.
+                Ok(n.trunc() as i64)
+            }
+        }
+    }
+}
+
 mod array_text; // TEXTSPLIT, VALUETOTEXT, ARRAYTOTEXT
 mod byte; // FINDB, LEFTB, LENB, MIDB, REPLACEB, RIGHTB, SEARCHB
 mod char_code_rept; // CHAR, CODE, REPT

@@ -507,22 +507,7 @@ impl Function for ExactFn {
 }
 
 fn number_like<'a, 'b>(a: &ArgumentHandle<'a, 'b>) -> Result<i64, ExcelError> {
-    let v = scalar_like_value(a)?;
-    Ok(match v {
-        LiteralValue::Int(i) => i,
-        LiteralValue::Number(f) => f as i64,
-        LiteralValue::Text(t) => t.parse::<i64>().unwrap_or(0),
-        LiteralValue::Boolean(b) => {
-            if b {
-                1
-            } else {
-                0
-            }
-        }
-        LiteralValue::Empty => 0,
-        LiteralValue::Error(e) => return Err(e),
-        other => other.to_string().parse::<i64>().unwrap_or(0),
-    })
+    super::text_count_arg(scalar_like_value(a)?)
 }
 
 pub fn register_builtins() {
