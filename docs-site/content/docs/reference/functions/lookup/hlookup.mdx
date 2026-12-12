@@ -28,12 +28,12 @@ The Formualizer engine in this repository at 0.17.1 plus unreleased changes comp
  - `range_lookup` defaults to `TRUE`, matching Excel and LibreOffice.
  - When `range_lookup=TRUE`, approximate match logic is used against the first row.
  - In exact mode, a blank candidate never matches. A blank lookup value matches a real numeric zero, but not blank, text, or boolean candidates.
+ - Approximate matching runs Excel's binary search over the first row and never checks the sort order: on unsorted data the column is wherever that search leads, as in Excel. Only values of the lookup value's type are compared.
  - Numeric `range_lookup` values use logical coercion: zero is exact and nonzero is approximate.
  - A matched empty target cell is materialized as numeric `0`.
 
 ## Error cases
 
- - Approximate matching assumes the first row is sorted ascending. Unsorted data is detected and returns `#N/A` rather than a silently wrong column, matching LibreOffice Calc (#283).
  - If the lookup value is not found, returns `#N/A`.
  - If `row_index_num` is invalid, returns `#REF!` (or `#VALUE!` if non-numeric).
 

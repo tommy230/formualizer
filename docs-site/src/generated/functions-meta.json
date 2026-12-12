@@ -5222,7 +5222,7 @@
     "shortSummary": "Calculates periodic internal rate of return for regularly spaced cash flows.",
     "signature": "=IRR(values, [guess])",
     "typeName": "IrrFn",
-    "uniqueShare": 0.7269076305220884,
+    "uniqueShare": 0.7364341085271318,
     "variadic": false
   },
   "financial/ispmt": {
@@ -9338,7 +9338,7 @@
     "shortSummary": "Looks up a value in the first row of a table and returns a value from another row.",
     "signature": "=HLOOKUP(lookup_value, table_array, row_index_num, [range_lookup])",
     "typeName": "HLookupFn",
-    "uniqueShare": 0.6006825938566553,
+    "uniqueShare": 0.6188925081433225,
     "variadic": false
   },
   "lookup/hstack": {
@@ -9514,7 +9514,7 @@
     "shortSummary": "Returns the relative position of a lookup value in a one-dimensional array.",
     "signature": "=MATCH(lookup_value, lookup_array, [match_type])",
     "typeName": "MatchFn",
-    "uniqueShare": 0.8104089219330854,
+    "uniqueShare": 0.8271186440677966,
     "variadic": false
   },
   "lookup/pivotby": {
@@ -10451,7 +10451,7 @@
     "shortSummary": "Looks up a value in the first column of a table and returns a value from another column.",
     "signature": "=VLOOKUP(lookup_value, table_array, col_index_num, [range_lookup])",
     "typeName": "VLookupFn",
-    "uniqueShare": 0.6163934426229508,
+    "uniqueShare": 0.6332288401253918,
     "variadic": false
   },
   "lookup/vstack": {
@@ -11412,7 +11412,7 @@
     "shortSummary": "Returns the average of cells that satisfy a single criterion.",
     "signature": "=AVERAGEIF(range, criteria, [average_range])",
     "typeName": "AverageIfFn",
-    "uniqueShare": 0.3677685950413223,
+    "uniqueShare": 0.3904382470119522,
     "variadic": false
   },
   "math/averageifs": {
@@ -11507,7 +11507,7 @@
     "shortSummary": "Returns the average of cells that satisfy multiple criteria.",
     "signature": "=AVERAGEIFS(average_range, criteria_range1, criteria1, [(criteria_range2, criteria2), ...])",
     "typeName": "AverageIfsFn",
-    "uniqueShare": 0.30275229357798167,
+    "uniqueShare": 0.3303964757709251,
     "variadic": true
   },
   "math/base": {
@@ -14196,7 +14196,7 @@
     "shortSummary": "Adds values that satisfy a single criterion.",
     "signature": "=SUMIF(range, criteria, [sum_range])",
     "typeName": "SumIfFn",
-    "uniqueShare": 0.34913793103448276,
+    "uniqueShare": 0.37344398340248963,
     "variadic": false
   },
   "math/sumifs": {
@@ -14291,7 +14291,7 @@
     "shortSummary": "Adds values that satisfy multiple criteria.",
     "signature": "=SUMIFS(sum_range, criteria_range1, criteria1, [(criteria_range2, criteria2), ...])",
     "typeName": "SumIfsFn",
-    "uniqueShare": 0.2857142857142857,
+    "uniqueShare": 0.3150684931506849,
     "variadic": true
   },
   "math/sumproduct": {
@@ -15198,7 +15198,7 @@
     "variadic": true
   },
   "stats/beta-dist": {
-    "argSchema": "x{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; alpha{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; beta{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; a{kinds=number,required=false,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; b{kinds=number,required=false,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}",
+    "argSchema": "x{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; alpha{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; beta{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}; a{kinds=number,required=false,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; b{kinds=number,required=false,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}",
     "args": [
       {
         "by_ref": false,
@@ -15244,11 +15244,11 @@
       },
       {
         "by_ref": false,
-        "coercion": "NumberLenientText",
+        "coercion": "None",
         "default": null,
         "has_default": false,
         "kinds": [
-          "number"
+          "any"
         ],
         "max": null,
         "name": "cumulative",
@@ -15576,7 +15576,7 @@
     "variadic": false
   },
   "stats/binom-dist": {
-    "argSchema": "number_s{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; trials{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; probability_s{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}",
+    "argSchema": "number_s{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; trials{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; probability_s{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}",
     "args": [
       {
         "by_ref": false,
@@ -15622,11 +15622,11 @@
       },
       {
         "by_ref": false,
-        "coercion": "NumberLenientText",
+        "coercion": "None",
         "default": null,
         "has_default": false,
         "kinds": [
-          "number"
+          "any"
         ],
         "max": null,
         "name": "cumulative",
@@ -15891,7 +15891,7 @@
     "variadic": false
   },
   "stats/chisq-dist": {
-    "argSchema": "x{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; deg_freedom{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}",
+    "argSchema": "x{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; deg_freedom{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}",
     "args": [
       {
         "by_ref": false,
@@ -15923,11 +15923,11 @@
       },
       {
         "by_ref": false,
-        "coercion": "NumberLenientText",
+        "coercion": "None",
         "default": null,
         "has_default": false,
         "kinds": [
-          "number"
+          "any"
         ],
         "max": null,
         "name": "cumulative",
@@ -16475,7 +16475,7 @@
     "variadic": true
   },
   "stats/expon-dist": {
-    "argSchema": "x{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; lambda{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}",
+    "argSchema": "x{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; lambda{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}",
     "args": [
       {
         "by_ref": false,
@@ -16507,11 +16507,11 @@
       },
       {
         "by_ref": false,
-        "coercion": "NumberLenientText",
+        "coercion": "None",
         "default": null,
         "has_default": false,
         "kinds": [
-          "number"
+          "any"
         ],
         "max": null,
         "name": "cumulative",
@@ -16538,7 +16538,7 @@
     "variadic": false
   },
   "stats/f-dist": {
-    "argSchema": "x{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; deg_freedom1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; deg_freedom2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}",
+    "argSchema": "x{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; deg_freedom1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; deg_freedom2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}",
     "args": [
       {
         "by_ref": false,
@@ -16584,11 +16584,11 @@
       },
       {
         "by_ref": false,
-        "coercion": "NumberLenientText",
+        "coercion": "None",
         "default": null,
         "has_default": false,
         "kinds": [
-          "number"
+          "any"
         ],
         "max": null,
         "name": "cumulative",
@@ -17195,7 +17195,7 @@
     "variadic": false
   },
   "stats/gamma-dist": {
-    "argSchema": "x{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; alpha{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; beta{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}",
+    "argSchema": "x{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; alpha{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; beta{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}",
     "args": [
       {
         "by_ref": false,
@@ -17241,11 +17241,11 @@
       },
       {
         "by_ref": false,
-        "coercion": "NumberLenientText",
+        "coercion": "None",
         "default": null,
         "has_default": false,
         "kinds": [
-          "number"
+          "any"
         ],
         "max": null,
         "name": "cumulative",
@@ -17617,7 +17617,7 @@
     "variadic": true
   },
   "stats/hypgeom-dist": {
-    "argSchema": "sample_s{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; number_sample{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; population_s{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; number_pop{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}",
+    "argSchema": "sample_s{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; number_sample{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; population_s{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; number_pop{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}",
     "args": [
       {
         "by_ref": false,
@@ -17677,11 +17677,11 @@
       },
       {
         "by_ref": false,
-        "coercion": "NumberLenientText",
+        "coercion": "None",
         "default": null,
         "has_default": false,
         "kinds": [
-          "number"
+          "any"
         ],
         "max": null,
         "name": "cumulative",
@@ -18089,7 +18089,7 @@
     "variadic": false
   },
   "stats/lognorm-dist": {
-    "argSchema": "x{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; mean{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; standard_dev{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}",
+    "argSchema": "x{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; mean{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; standard_dev{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}",
     "args": [
       {
         "by_ref": false,
@@ -18135,11 +18135,11 @@
       },
       {
         "by_ref": false,
-        "coercion": "NumberLenientText",
+        "coercion": "None",
         "default": null,
         "has_default": false,
         "kinds": [
-          "number"
+          "any"
         ],
         "max": null,
         "name": "cumulative",
@@ -18722,7 +18722,7 @@
     "variadic": true
   },
   "stats/negbinom-dist": {
-    "argSchema": "number_f{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; number_s{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; probability_s{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}",
+    "argSchema": "number_f{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; number_s{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; probability_s{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}",
     "args": [
       {
         "by_ref": false,
@@ -18768,11 +18768,11 @@
       },
       {
         "by_ref": false,
-        "coercion": "NumberLenientText",
+        "coercion": "None",
         "default": null,
         "has_default": false,
         "kinds": [
-          "number"
+          "any"
         ],
         "max": null,
         "name": "cumulative",
@@ -18862,7 +18862,7 @@
     "variadic": false
   },
   "stats/norm-dist": {
-    "argSchema": "x{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; mean{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; standard_dev{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}",
+    "argSchema": "x{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; mean{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; standard_dev{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}",
     "args": [
       {
         "by_ref": false,
@@ -18908,11 +18908,11 @@
       },
       {
         "by_ref": false,
-        "coercion": "NumberLenientText",
+        "coercion": "None",
         "default": null,
         "has_default": false,
         "kinds": [
-          "number"
+          "any"
         ],
         "max": null,
         "name": "cumulative",
@@ -19002,7 +19002,7 @@
     "variadic": false
   },
   "stats/norm-s-dist": {
-    "argSchema": "z{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}",
+    "argSchema": "z{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}",
     "args": [
       {
         "by_ref": false,
@@ -19020,11 +19020,11 @@
       },
       {
         "by_ref": false,
-        "coercion": "NumberLenientText",
+        "coercion": "None",
         "default": null,
         "has_default": false,
         "kinds": [
-          "number"
+          "any"
         ],
         "max": null,
         "name": "cumulative",
@@ -19430,7 +19430,7 @@
     "variadic": false
   },
   "stats/poisson-dist": {
-    "argSchema": "x{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; mean{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}",
+    "argSchema": "x{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; mean{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}",
     "args": [
       {
         "by_ref": false,
@@ -19462,11 +19462,11 @@
       },
       {
         "by_ref": false,
-        "coercion": "NumberLenientText",
+        "coercion": "None",
         "default": null,
         "has_default": false,
         "kinds": [
-          "number"
+          "any"
         ],
         "max": null,
         "name": "cumulative",
@@ -20330,7 +20330,7 @@
     "variadic": false
   },
   "stats/t-dist": {
-    "argSchema": "x{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; deg_freedom{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}",
+    "argSchema": "x{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; deg_freedom{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}",
     "args": [
       {
         "by_ref": false,
@@ -20362,11 +20362,11 @@
       },
       {
         "by_ref": false,
-        "coercion": "NumberLenientText",
+        "coercion": "None",
         "default": null,
         "has_default": false,
         "kinds": [
-          "number"
+          "any"
         ],
         "max": null,
         "name": "cumulative",
@@ -21104,7 +21104,7 @@
     "variadic": true
   },
   "stats/weibull-dist": {
-    "argSchema": "x{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; alpha{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; beta{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}",
+    "argSchema": "x{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; alpha{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; beta{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; cumulative{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}",
     "args": [
       {
         "by_ref": false,
@@ -21150,11 +21150,11 @@
       },
       {
         "by_ref": false,
-        "coercion": "NumberLenientText",
+        "coercion": "None",
         "default": null,
         "has_default": false,
         "kinds": [
-          "number"
+          "any"
         ],
         "max": null,
         "name": "cumulative",
@@ -22241,6 +22241,82 @@
     "uniqueShare": 0.3103448275862069,
     "variadic": false
   },
+  "text/regexextract": {
+    "argSchema": "text{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}; pattern{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}; return_mode{kinds=any,required=false,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}; case_sensitivity{kinds=any,required=false,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}",
+    "args": [
+      {
+        "by_ref": false,
+        "coercion": "None",
+        "default": null,
+        "has_default": false,
+        "kinds": [
+          "any"
+        ],
+        "max": null,
+        "name": "text",
+        "repeating": null,
+        "required": true,
+        "shape": "scalar"
+      },
+      {
+        "by_ref": false,
+        "coercion": "None",
+        "default": null,
+        "has_default": false,
+        "kinds": [
+          "any"
+        ],
+        "max": null,
+        "name": "pattern",
+        "repeating": null,
+        "required": true,
+        "shape": "scalar"
+      },
+      {
+        "by_ref": false,
+        "coercion": "None",
+        "default": null,
+        "has_default": false,
+        "kinds": [
+          "any"
+        ],
+        "max": null,
+        "name": "return_mode",
+        "repeating": null,
+        "required": false,
+        "shape": "scalar"
+      },
+      {
+        "by_ref": false,
+        "coercion": "None",
+        "default": null,
+        "has_default": false,
+        "kinds": [
+          "any"
+        ],
+        "max": null,
+        "name": "case_sensitivity",
+        "repeating": null,
+        "required": false,
+        "shape": "scalar"
+      }
+    ],
+    "caps": [
+      "PURE"
+    ],
+    "category": "text",
+    "implementationSource": "crates/formualizer-eval/src/builtins/text/regex_extract.rs",
+    "maxArgs": 4,
+    "minArgs": 2,
+    "name": "REGEXEXTRACT",
+    "noindex": false,
+    "registrationSource": "crates/formualizer-eval/src/builtins/text/regex_extract.rs",
+    "shortSummary": "Extracts text matching a regular expression.",
+    "signature": "=REGEXEXTRACT(text, pattern, [return_mode], [case_sensitivity])",
+    "typeName": "RegexExtractFn",
+    "uniqueShare": 0.6982248520710059,
+    "variadic": false
+  },
   "text/replace": {
     "argSchema": "old_text{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}; start_num{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}; num_chars{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}; new_text{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}",
     "args": [
@@ -23251,7 +23327,7 @@
     "shortSummary": "Returns the Unicode character for a given code point.",
     "signature": "=UNICHAR(number)",
     "typeName": "UnicharFn",
-    "uniqueShare": 0.3767123287671233,
+    "uniqueShare": 0.4166666666666667,
     "variadic": false
   },
   "text/unicode": {
