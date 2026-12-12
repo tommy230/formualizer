@@ -88,9 +88,9 @@ pub use recalculate::{recalculate_file, recalculate_file_with_limit};
 pub use resolver::IoResolver;
 pub use session::{EditorSession, IoConfig};
 pub use traits::{
-    AccessGranularity, AdapterLoadStats, BackendCaps, CalcSettings, CellData, LoadStrategy,
-    MergedRange, NamedRange, NamedRangeScope, SheetData, SpreadsheetIO, SpreadsheetReader,
-    SpreadsheetWriter, TableDefinition,
+    AccessGranularity, AdapterLoadStats, BackendCaps, CalcSettings, CellData, DefinedNameScope,
+    LoadStrategy, MergedRange, NamedRange, NamedRangeScope, SheetData, SpreadsheetIO,
+    SpreadsheetReader, SpreadsheetWriter, TableDefinition,
 };
 pub use transaction::{WriteOp, WriteTransaction};
 
@@ -118,6 +118,12 @@ pub use worksheet::WorksheetHandle;
 
 #[cfg(feature = "xlsx-recalc")]
 pub use backends::{NativeXlsxAdapter, XlsxLoadLimits};
+#[cfg(feature = "xlsx-recalc")]
+pub use xlsx::loader::compiler_snapshot::{
+    CompilerCell, CompilerCellValue, CompilerDefinedName, CompilerDefinedNameDefinition,
+    CompilerFormula, CompilerFormulaKind, CompilerSheetSnapshot, CompilerUnconvertibleName,
+    CompilerWorkbookSnapshot,
+};
 #[cfg(all(test, feature = "xlsx-recalc"))]
 #[path = "../tests/support/source_xlsx.rs"]
 pub(crate) mod test_source_xlsx;

@@ -169,6 +169,17 @@ impl CalculationNames {
         self.admit_external(snapshot.values.clone(), snapshot.skipped_names.clone());
         self.refused_external_names = snapshot.refused_names.clone();
     }
+    /// Registration state [`Self::register`] mutates, so a scratch
+    /// registration (compiler snapshots) can be undone with
+    /// [`Self::restore_registration_state`].
+    #[cfg(feature = "xlsx-recalc")]
+    pub(in crate::xlsx) fn registration_state(&self) -> HashSet<String> {
+        self.unregistrable_names.clone()
+    }
+    #[cfg(feature = "xlsx-recalc")]
+    pub(in crate::xlsx) fn restore_registration_state(&mut self, state: HashSet<String>) {
+        self.unregistrable_names = state;
+    }
     pub(in crate::xlsx) fn raw_calculation_names(&self) -> &Vec<(String, String, Option<usize>)> {
         &self.raw
     }
