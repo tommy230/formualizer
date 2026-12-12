@@ -1089,8 +1089,10 @@ pub struct SortFn;
 /// # Remarks
 /// - Defaults: `sort_index=1`, `sort_order=1` (ascending), `by_col=FALSE`.
 /// - `sort_index` is 1-based in the active sort axis.
-/// - `sort_order < 0` sorts descending; otherwise ascending.
-/// - Invalid sort indexes return `#VALUE!`.
+/// - `sort_order` is 1 (ascending) or -1 (descending); any other value returns `#VALUE!`.
+/// - A `sort_index` below 1 or past the sorted axis returns `#VALUE!`.
+/// - Values order numbers < text < logicals; errors and then blanks stay last in either
+///   direction.
 /// - Empty input returns an empty spill.
 ///
 /// # Examples
@@ -1223,33 +1225,46 @@ impl Function for SortFn {
             ));
         }
 
-        let sort_index = if args.len() >= 2 {
-            match args[1].value()?.into_literal() {
+        // An omitted argument (`SORT(a,,-1)`) takes its default rather than
+        // the 0 an empty slot evaluates to.
+        let present = |i: usize| args.get(i).filter(|a| !a.is_omitted());
+        let sort_index = match present(1) {
+            Some(arg) => match arg.value()?.into_literal() {
                 LiteralValue::Int(i) => i,
                 LiteralValue::Number(n) => n as i64,
                 _ => 1,
-            }
-        } else {
-            1
+            },
+            None => 1,
         };
+        // Excel rejects a sort_index below 1 instead of clamping it to 1.
+        if sort_index < 1 {
+            return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
+                ExcelError::new(ExcelErrorKind::Value),
+            )));
+        }
 
-        let sort_order = if args.len() >= 3 {
-            match args[2].value()?.into_literal() {
+        let sort_order = match present(2) {
+            Some(arg) => match arg.value()?.into_literal() {
                 LiteralValue::Int(i) => i,
                 LiteralValue::Number(n) => n as i64,
                 _ => 1,
-            }
-        } else {
-            1
+            },
+            None => 1,
+        };
+        // Excel accepts only 1 (ascending) and -1 (descending); 0, 2 and -2
+        // are #VALUE! rather than sorting by their sign.
+        if sort_order != 1 && sort_order != -1 {
+            return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
+                ExcelError::new(ExcelErrorKind::Value).with_message("sort_order must be 1 or -1"),
+            )));
+        }
+
+        let by_col = match present(3) {
+            Some(arg) => matches!(arg.value()?.into_literal(), LiteralValue::Boolean(true)),
+            None => false,
         };
 
-        let by_col = if args.len() >= 4 {
-            matches!(args[3].value()?.into_literal(), LiteralValue::Boolean(true))
-        } else {
-            false
-        };
-
-        let ascending = sort_order >= 0;
+        let ascending = sort_order == 1;
 
         if by_col {
             // Sort columns by the specified row
@@ -5982,6 +5997,109 @@ mod tests {
             }
             other => panic!("expected array got {other:?}"),
         }
+    }
+
+    /// Evaluate a SORT/SORTBY formula with every builtin loaded; numbers are
+    /// normalized to `Number` so results compare by value.
+    fn eval_sort_formula(formula: &str, wb: TestWorkbook) -> LiteralValue {
+        crate::builtins::load_builtins();
+        let ctx = wb.interpreter();
+        let value = match ctx.evaluate_ast(&formualizer_parse::parser::parse(formula).unwrap()) {
+            Ok(value) => value.into_literal(),
+            Err(error) => LiteralValue::Error(error),
+        };
+        let norm = |v: LiteralValue| match v {
+            LiteralValue::Int(i) => LiteralValue::Number(i as f64),
+            other => other,
+        };
+        match value {
+            LiteralValue::Array(rows) => LiteralValue::Array(
+                rows.into_iter()
+                    .map(|row| row.into_iter().map(norm).collect())
+                    .collect(),
+            ),
+            other => norm(other),
+        }
+    }
+
+    #[test]
+    fn sort_rejects_index_below_one_and_orders_other_than_one_or_minus_one() {
+        let wb = || {
+            TestWorkbook::new()
+                .with_cell_a1("Sheet1", "A1", LiteralValue::Number(30.0))
+                .with_cell_a1("Sheet1", "A2", LiteralValue::Number(10.0))
+                .with_cell_a1("Sheet1", "A3", LiteralValue::Number(20.0))
+        };
+        // Excel: sort_index must be >= 1 and sort_order exactly 1 or -1.
+        for formula in [
+            "=SORT(A1:A3,0)",
+            "=SORT(A1:A3,-1)",
+            "=SORT(A1:A3,2)",
+            "=SORT(A1:A3,1,0)",
+            "=SORT(A1:A3,1,2)",
+            "=SORT(A1:A3,1,-2)",
+        ] {
+            match eval_sort_formula(formula, wb()) {
+                LiteralValue::Error(e) => assert_eq!(e.kind, ExcelErrorKind::Value, "{formula}"),
+                other => panic!("{formula}: expected #VALUE! got {other:?}"),
+            }
+        }
+        // Omitted arguments take their defaults (index 1, ascending).
+        let n = LiteralValue::Number;
+        assert_eq!(
+            eval_sort_formula("=SORT(A1:A3,,-1)", wb()),
+            LiteralValue::Array(vec![vec![n(30.0)], vec![n(20.0)], vec![n(10.0)]])
+        );
+        assert_eq!(
+            eval_sort_formula("=SORT(A1:A3,1,)", wb()),
+            LiteralValue::Array(vec![vec![n(10.0)], vec![n(20.0)], vec![n(30.0)]])
+        );
+    }
+
+    #[test]
+    fn sort_descending_keeps_errors_then_blanks_last() {
+        // A1:A9 = 3, "b", TRUE, -1, #N/A, "A", FALSE, (blank), 2; B = row number.
+        let mixed = || {
+            let mut wb = TestWorkbook::new()
+                .with_cell_a1("Sheet1", "A1", LiteralValue::Number(3.0))
+                .with_cell_a1("Sheet1", "A2", LiteralValue::Text("b".into()))
+                .with_cell_a1("Sheet1", "A3", LiteralValue::Boolean(true))
+                .with_cell_a1("Sheet1", "A4", LiteralValue::Number(-1.0))
+                .with_cell_a1(
+                    "Sheet1",
+                    "A5",
+                    LiteralValue::Error(ExcelError::new(ExcelErrorKind::Na)),
+                )
+                .with_cell_a1("Sheet1", "A6", LiteralValue::Text("A".into()))
+                .with_cell_a1("Sheet1", "A7", LiteralValue::Boolean(false))
+                .with_cell_a1("Sheet1", "A9", LiteralValue::Number(2.0));
+            for r in 1..=9 {
+                wb = wb.with_cell_a1("Sheet1", format!("B{r}"), LiteralValue::Number(r as f64));
+            }
+            wb
+        };
+        let keys = |value: LiteralValue| -> Vec<f64> {
+            match value {
+                LiteralValue::Array(rows) => rows
+                    .iter()
+                    .map(|row| match row[1] {
+                        LiteralValue::Number(n) => n,
+                        ref other => panic!("row number expected, got {other:?}"),
+                    })
+                    .collect(),
+                other => panic!("expected array got {other:?}"),
+            }
+        };
+        // Ascending: numbers, text, FALSE, TRUE, errors, blanks.
+        assert_eq!(
+            keys(eval_sort_formula("=SORT(A1:B9)", mixed())),
+            vec![4.0, 9.0, 1.0, 6.0, 2.0, 7.0, 3.0, 5.0, 8.0]
+        );
+        // Descending reverses the values, but #N/A and then the blank stay last.
+        assert_eq!(
+            keys(eval_sort_formula("=SORT(A1:B9,1,-1)", mixed())),
+            vec![3.0, 7.0, 2.0, 6.0, 1.0, 9.0, 4.0, 5.0, 8.0]
+        );
     }
 
     #[test]

@@ -462,7 +462,8 @@ pub fn cmp_for_lookup(a: &LiteralValue, b: &LiteralValue, date_system: DateSyste
 ///
 /// Excel's sort order is a total order over value classes: numbers (including
 /// dates and times, by serial) < text (case-insensitive) < FALSE < TRUE <
-/// errors, with blanks last in both directions. Keys are built once per sorted
+/// errors < blanks. A descending sort reverses numbers, text and logicals,
+/// while errors and then blanks stay last in both directions. Keys are built once per sorted
 /// element, so a comparison never allocates: text is folded with the same
 /// collation the lookup comparison uses.
 ///
@@ -523,15 +524,15 @@ impl SortKey {
     }
 
     /// Order for a sort in the given direction. Descending reverses the
-    /// ascending order, except that blanks stay last, as in Excel.
+    /// ascending order of numbers, text and logicals; errors and then blanks
+    /// stay last, as in Excel (`SORT({3;#N/A;"b";TRUE},1,-1)` is
+    /// `{TRUE;"b";3;#N/A}`).
     pub(crate) fn cmp_directed(&self, other: &Self, ascending: bool) -> std::cmp::Ordering {
-        use std::cmp::Ordering;
-        match (self, other) {
-            (SortKey::Blank, SortKey::Blank) => Ordering::Equal,
-            (SortKey::Blank, _) => Ordering::Greater,
-            (_, SortKey::Blank) => Ordering::Less,
-            _ if ascending => self.cmp_ascending(other),
-            _ => other.cmp_ascending(self),
+        let trailing = |key: &Self| matches!(key, SortKey::Error | SortKey::Blank);
+        if ascending || trailing(self) || trailing(other) {
+            self.cmp_ascending(other)
+        } else {
+            other.cmp_ascending(self)
         }
     }
 }
@@ -2143,7 +2144,8 @@ mod sort_key_tests {
             for (j, b) in ordered.iter().enumerate() {
                 let (ka, kb) = (SortKey::new(a, ds), SortKey::new(b, ds));
                 assert_eq!(ka.cmp_directed(&kb, true), i.cmp(&j), "{a:?} {b:?}");
-                let desc = if i == ordered.len() - 1 || j == ordered.len() - 1 {
+                // Errors (index len-2) and blanks (len-1) stay last.
+                let desc = if i >= ordered.len() - 2 || j >= ordered.len() - 2 {
                     i.cmp(&j)
                 } else {
                     j.cmp(&i)

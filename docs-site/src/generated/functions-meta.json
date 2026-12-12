@@ -9998,7 +9998,7 @@
     "shortSummary": "Sorts an array by a selected row or column and returns a spilled result.",
     "signature": "=SORT(array, [sort_index], [sort_order], [by_col])",
     "typeName": "SortFn",
-    "uniqueShare": 0.715,
+    "uniqueShare": 0.7477876106194691,
     "variadic": false
   },
   "lookup/sortby": {
