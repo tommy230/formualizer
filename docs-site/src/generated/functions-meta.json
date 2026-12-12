@@ -9265,7 +9265,7 @@
     "variadic": false
   },
   "lookup/hlookup": {
-    "argSchema": "lookup_value{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}; table_array{kinds=any,required=true,shape=range,by_ref=false,coercion=None,max=None,repeating=None,default=false}; row_index_num{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberStrict,max=None,repeating=None,default=false}; range_lookup{kinds=logical,required=false,shape=scalar,by_ref=false,coercion=Logical,max=None,repeating=None,default=true}",
+    "argSchema": "lookup_value{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}; table_array{kinds=any,required=true,shape=range,by_ref=false,coercion=None,max=None,repeating=None,default=false}; row_index_num{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; range_lookup{kinds=logical,required=false,shape=scalar,by_ref=false,coercion=Logical,max=None,repeating=None,default=true}",
     "args": [
       {
         "by_ref": false,
@@ -9297,7 +9297,7 @@
       },
       {
         "by_ref": false,
-        "coercion": "NumberStrict",
+        "coercion": "NumberLenientText",
         "default": null,
         "has_default": false,
         "kinds": [
@@ -10378,7 +10378,7 @@
     "variadic": false
   },
   "lookup/vlookup": {
-    "argSchema": "lookup_value{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}; table_array{kinds=any,required=true,shape=range,by_ref=false,coercion=None,max=None,repeating=None,default=false}; col_index_num{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberStrict,max=None,repeating=None,default=false}; range_lookup{kinds=logical,required=false,shape=scalar,by_ref=false,coercion=Logical,max=None,repeating=None,default=true}",
+    "argSchema": "lookup_value{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}; table_array{kinds=any,required=true,shape=range,by_ref=false,coercion=None,max=None,repeating=None,default=false}; col_index_num{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; range_lookup{kinds=logical,required=false,shape=scalar,by_ref=false,coercion=Logical,max=None,repeating=None,default=true}",
     "args": [
       {
         "by_ref": false,
@@ -10410,7 +10410,7 @@
       },
       {
         "by_ref": false,
-        "coercion": "NumberStrict",
+        "coercion": "NumberLenientText",
         "default": null,
         "has_default": false,
         "kinds": [

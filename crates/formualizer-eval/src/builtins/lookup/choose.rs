@@ -317,9 +317,10 @@ impl Function for ChooseColsFn {
             if let LiteralValue::Error(e) = v {
                 return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(e)));
             }
-            let raw = match v {
-                LiteralValue::Int(i) => i,
-                LiteralValue::Number(n) => n as i64,
+            // A number argument: numeric text and logicals coerce (`"2"` is
+            // 2, `TRUE` is 1), a date is its serial, a fraction truncates.
+            let raw = match crate::coercion::to_serial_lenient(&v, _ctx.date_system()) {
+                Ok(n) if n.is_finite() => n.trunc() as i64,
                 _ => {
                     return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
                         ExcelError::new(ExcelErrorKind::Value),
@@ -482,9 +483,10 @@ impl Function for ChooseRowsFn {
             if let LiteralValue::Error(e) = v {
                 return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(e)));
             }
-            let raw = match v {
-                LiteralValue::Int(i) => i,
-                LiteralValue::Number(n) => n as i64,
+            // A number argument: numeric text and logicals coerce (`"2"` is
+            // 2, `TRUE` is 1), a date is its serial, a fraction truncates.
+            let raw = match crate::coercion::to_serial_lenient(&v, _ctx.date_system()) {
+                Ok(n) if n.is_finite() => n.trunc() as i64,
                 _ => {
                     return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
                         ExcelError::new(ExcelErrorKind::Value),
