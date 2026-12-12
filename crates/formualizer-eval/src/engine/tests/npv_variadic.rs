@@ -143,7 +143,8 @@ fn npv_variadic_oracle_table() {
         ("=NPV(A1,F1:F4)", ExcelErrorKind::Div),
         ("=NPV(A1,{-100,1/0,60})", ExcelErrorKind::Div),
         ("=NPV(A1,{-100,\"n/a\",60})", ExcelErrorKind::Value),
-        ("=NPV(-1,B1:B4)", ExcelErrorKind::Num),
+        // Every flow is divided by (1 + rate)^k = 0: Excel answers #DIV/0!.
+        ("=NPV(-1,B1:B4)", ExcelErrorKind::Div),
         ("=NPV(\"\",B1:B4)", ExcelErrorKind::Value),
     ] {
         assert_error(formula, expected);
