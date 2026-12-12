@@ -31,6 +31,7 @@ use crate::function::Function; // FnCaps imported via macro
 use crate::traits::{ArgumentHandle, FunctionContext};
 use formualizer_common::{ArgKind, ExcelError, ExcelErrorKind, LiteralValue};
 use formualizer_macros::func_caps;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
 // Generated-array allocation guard: shared with other materializing builtins;
@@ -54,6 +55,107 @@ fn declared_shape(handle: &ArgumentHandle<'_, '_>, view: (usize, usize)) -> (usi
 }
 
 /* ───────────────────────── helpers ───────────────────────── */
+
+/// The best next-smaller (`match_mode` -1) or next-larger (`match_mode` 1)
+/// candidate of an XLOOKUP / XMATCH scan, in visit order (a tie keeps the
+/// first candidate seen).
+///
+/// Like Excel, a text needle is compared only with text cells, alphabetically
+/// and case-insensitively, so `"12"` never selects the number 12. Any other
+/// needle is compared numerically.
+struct ApproxBest {
+    larger: bool,
+    needle: LiteralValue,
+    text_needle: Option<String>,
+    num_needle: Option<f64>,
+    best_text: Option<(usize, String)>,
+    best_num: Option<(usize, f64)>,
+}
+
+impl ApproxBest {
+    fn new(needle: &LiteralValue, match_mode: i64, date_system: crate::engine::DateSystem) -> Self {
+        let (text_needle, num_needle) = match needle {
+            LiteralValue::Text(s) => (Some(s.clone()), None),
+            other => (None, value_to_f64_lenient(other, date_system)),
+        };
+        Self {
+            larger: match_mode == 1,
+            needle: needle.clone(),
+            text_needle,
+            num_needle,
+            best_text: None,
+            best_num: None,
+        }
+    }
+
+    /// Offer the non-exact candidate `cand` found at position `idx`.
+    fn offer(&mut self, idx: usize, cand: &LiteralValue, date_system: crate::engine::DateSystem) {
+        if let Some(needle) = &self.text_needle {
+            let LiteralValue::Text(s) = cand else {
+                return;
+            };
+            let wanted = if self.larger {
+                Ordering::Greater
+            } else {
+                Ordering::Less
+            };
+            let side = crate::text_collation::compare(s, needle) == wanted;
+            let better = self.best_text.as_ref().is_none_or(|(_, best)| {
+                crate::text_collation::compare(s, best) == wanted.reverse()
+            });
+            if side && better {
+                self.best_text = Some((idx, s.clone()));
+            }
+            return;
+        }
+        let (Some(nn), Some(vv)) = (self.num_needle, value_to_f64_lenient(cand, date_system))
+        else {
+            return;
+        };
+        let side = if self.larger { vv >= nn } else { vv <= nn };
+        let better = self
+            .best_num
+            .is_none_or(|(_, best)| if self.larger { vv < best } else { vv > best });
+        if side && better {
+            self.best_num = Some((idx, vv));
+        }
+    }
+
+    /// Whether `cand` equals the needle exactly. A text needle equals only a
+    /// text cell (case-insensitively), never a number such as `12` for `"12"`.
+    fn is_exact(&self, cand: &LiteralValue, date_system: crate::engine::DateSystem) -> bool {
+        match (&self.text_needle, cand) {
+            (Some(needle), LiteralValue::Text(s)) => {
+                crate::text_collation::compare(s, needle) == Ordering::Equal
+            }
+            (Some(_), _) => false,
+            (None, _) => cmp_for_lookup(cand, &self.needle, date_system) == Some(0),
+        }
+    }
+
+    fn index(&self) -> Option<usize> {
+        self.best_text
+            .as_ref()
+            .map(|(idx, _)| *idx)
+            .or(self.best_num.map(|(idx, _)| idx))
+    }
+}
+
+/// Ordering used to validate that an approximate XLOOKUP / XMATCH lookup
+/// array is sorted: two text cells compare alphabetically (so `"10"` sorts
+/// before `"5"`), everything else keeps the lookup comparison.
+fn cmp_for_approx_order(
+    a: &LiteralValue,
+    b: &LiteralValue,
+    date_system: crate::engine::DateSystem,
+) -> Option<i32> {
+    match (a, b) {
+        (LiteralValue::Text(x), LiteralValue::Text(y)) => {
+            Some(crate::text_collation::compare(x, y) as i32)
+        }
+        _ => cmp_for_lookup(a, b, date_system),
+    }
+}
 
 pub fn super_wildcard_match(pattern: &str, text: &str) -> bool {
     super::lookup_utils::wildcard_pattern_match(pattern, text)
@@ -417,13 +519,7 @@ impl XLookupFn {
                 }
             }
         } else if match_mode == -1 || match_mode == 1 {
-            let needle_num = value_to_f64_lenient(&needle, _ctx.date_system());
-            let mut best_idx: Option<usize> = None;
-            let mut best_val: f64 = if match_mode == -1 {
-                f64::NEG_INFINITY
-            } else {
-                f64::INFINITY
-            };
+            let mut best = ApproxBest::new(&needle, match_mode, _ctx.date_system());
 
             // Preserve the existing sorted-input requirement for approximate
             // lookup, with descending order for -2. Validate in physical order
@@ -436,7 +532,7 @@ impl XLookupFn {
                     lookup_view.get_cell(0, i)
                 };
                 if let Some(p) = prev.as_ref() {
-                    let sorted_ok = cmp_for_lookup(p, &cand, _ctx.date_system())
+                    let sorted_ok = cmp_for_approx_order(p, &cand, _ctx.date_system())
                         .is_some_and(|o| if search_mode == -2 { o >= 0 } else { o <= 0 });
                     if !sorted_ok {
                         return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
@@ -461,28 +557,16 @@ impl XLookupFn {
                     lookup_view.get_cell(0, i)
                 };
 
-                if cmp_for_lookup(&cand, &needle, _ctx.date_system()).is_some_and(|o| o == 0) {
+                if best.is_exact(&cand, _ctx.date_system()) {
                     found = Some(i);
                     break;
                 }
 
-                if let (Some(nn), Some(vv)) =
-                    (needle_num, value_to_f64_lenient(&cand, _ctx.date_system()))
-                {
-                    if match_mode == -1 {
-                        if vv <= nn && vv > best_val {
-                            best_val = vv;
-                            best_idx = Some(i);
-                        }
-                    } else if vv >= nn && vv < best_val {
-                        best_val = vv;
-                        best_idx = Some(i);
-                    }
-                }
+                best.offer(i, &cand, _ctx.date_system());
             }
 
             if found.is_none() {
-                found = best_idx;
+                found = best.index();
             }
         } else {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
@@ -799,13 +883,7 @@ impl XMatchFn {
             }
         } else if match_mode == -1 || match_mode == 1 {
             // Approximate match: -1 = exact or next smaller, 1 = exact or next larger
-            let needle_num = value_to_f64_lenient(&needle, _ctx.date_system());
-            let mut best_idx: Option<usize> = None;
-            let mut best_val: f64 = if match_mode == -1 {
-                f64::NEG_INFINITY
-            } else {
-                f64::INFINITY
-            };
+            let mut best = ApproxBest::new(&needle, match_mode, _ctx.date_system());
 
             // Determine iteration direction based on search_mode
             let use_reverse = search_mode == -1 || search_mode == -2;
@@ -827,11 +905,8 @@ impl XMatchFn {
                         lookup_view.get_cell(0, i)
                     };
                     if let Some(p) = prev.as_ref() {
-                        let sorted_ok = if ascending {
-                            cmp_for_lookup(p, &cand, _ctx.date_system()).is_some_and(|o| o <= 0)
-                        } else {
-                            cmp_for_lookup(p, &cand, _ctx.date_system()).is_some_and(|o| o >= 0)
-                        };
+                        let sorted_ok = cmp_for_approx_order(p, &cand, _ctx.date_system())
+                            .is_some_and(|o| if ascending { o <= 0 } else { o >= 0 });
                         if !sorted_ok {
                             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
                                 ExcelError::new(ExcelErrorKind::Na),
@@ -849,32 +924,16 @@ impl XMatchFn {
                     lookup_view.get_cell(0, i)
                 };
 
-                if cmp_for_lookup(&cand, &needle, _ctx.date_system()).is_some_and(|o| o == 0) {
+                if best.is_exact(&cand, _ctx.date_system()) {
                     found = Some(i);
                     break;
                 }
 
-                if let (Some(nn), Some(vv)) =
-                    (needle_num, value_to_f64_lenient(&cand, _ctx.date_system()))
-                {
-                    if match_mode == -1 {
-                        // exact or next smaller
-                        if vv <= nn && vv > best_val {
-                            best_val = vv;
-                            best_idx = Some(i);
-                        }
-                    } else {
-                        // match_mode == 1: exact or next larger
-                        if vv >= nn && vv < best_val {
-                            best_val = vv;
-                            best_idx = Some(i);
-                        }
-                    }
-                }
+                best.offer(i, &cand, _ctx.date_system());
             }
 
             if found.is_none() {
-                found = best_idx;
+                found = best.index();
             }
         } else {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
@@ -5343,6 +5402,109 @@ mod tests {
             .unwrap()
             .into_literal();
         assert_eq!(v, LiteralValue::Int(3)); // 30 is the smallest >= 25
+    }
+
+    #[test]
+    fn approximate_text_needles_compare_only_with_text() {
+        // A text needle is never read as a number in next-smaller/next-larger
+        // mode: "12" passes over 13 and picks the nearest text instead.
+        let wb = TestWorkbook::new()
+            .with_function(Arc::new(XMatchFn))
+            .with_function(Arc::new(XLookupFn))
+            .with_cell_a1("Sheet1", "A1", LiteralValue::Int(10))
+            .with_cell_a1("Sheet1", "A2", LiteralValue::Text("B".into()))
+            .with_cell_a1("Sheet1", "A3", LiteralValue::Int(13))
+            .with_cell_a1("Sheet1", "A4", LiteralValue::Text("a".into()))
+            .with_cell_a1("Sheet1", "A5", LiteralValue::Text("c".into()))
+            .with_cell_a1("Sheet1", "C1", LiteralValue::Text("10".into()))
+            .with_cell_a1("Sheet1", "C2", LiteralValue::Text("5".into()))
+            .with_cell_a1("Sheet1", "D1", LiteralValue::Text("ten".into()))
+            .with_cell_a1("Sheet1", "D2", LiteralValue::Text("five".into()))
+            .with_cell_a1("Sheet1", "E1", LiteralValue::Int(12))
+            .with_cell_a1("Sheet1", "E2", LiteralValue::Text("B".into()));
+        let ctx = wb.interpreter();
+        let mixed = range("A1:A5", 1, 1, 5, 1);
+        let texts = range("C1:C2", 1, 3, 2, 3);
+        let names = range("D1:D2", 1, 4, 2, 4);
+        let number_then_text = range("E1:E2", 1, 5, 2, 5);
+        let xmatch = ctx.context.get_function("", "XMATCH").unwrap();
+        let xlookup = ctx.context.get_function("", "XLOOKUP").unwrap();
+        let fctx = ctx.function_context(None);
+        let run_xmatch = |needle: LiteralValue, mode: i64| {
+            let needle = lit(needle);
+            let mode = lit(LiteralValue::Int(mode));
+            let args = vec![
+                ArgumentHandle::new(&needle, &ctx),
+                ArgumentHandle::new(&mixed, &ctx),
+                ArgumentHandle::new(&mode, &ctx),
+            ];
+            xmatch.dispatch(&args, &fctx).unwrap().into_literal()
+        };
+        let na = LiteralValue::Error(ExcelError::new(ExcelErrorKind::Na));
+
+        assert_eq!(
+            run_xmatch(LiteralValue::Text("12".into()), 1),
+            LiteralValue::Int(4)
+        );
+        assert_eq!(
+            run_xmatch(LiteralValue::Text("bz".into()), -1),
+            LiteralValue::Int(2)
+        );
+        assert_eq!(run_xmatch(LiteralValue::Text("0".into()), -1), na);
+        assert_eq!(run_xmatch(LiteralValue::Int(12), 1), LiteralValue::Int(3));
+        assert_eq!(run_xmatch(LiteralValue::Int(12), -1), LiteralValue::Int(1));
+
+        // The exact-match check is text-only too: "12" does not equal the
+        // number 12, so next-larger moves on to "B".
+        let needle = lit(LiteralValue::Text("12".into()));
+        let next_larger = lit(LiteralValue::Int(1));
+        let args = vec![
+            ArgumentHandle::new(&needle, &ctx),
+            ArgumentHandle::new(&number_then_text, &ctx),
+            ArgumentHandle::new(&next_larger, &ctx),
+        ];
+        let v = xmatch.dispatch(&args, &fctx).unwrap().into_literal();
+        assert_eq!(v, LiteralValue::Int(2));
+        // XLOOKUP likewise never treats the number 12 as an exact "12".
+        let numbers = range("E1:E1", 1, 5, 1, 5);
+        let nf = lit(LiteralValue::Text("nf".into()));
+        let args = vec![
+            ArgumentHandle::new(&needle, &ctx),
+            ArgumentHandle::new(&numbers, &ctx),
+            ArgumentHandle::new(&numbers, &ctx),
+            ArgumentHandle::new(&nf, &ctx),
+            ArgumentHandle::new(&next_larger, &ctx),
+        ];
+        let v = xlookup.dispatch(&args, &fctx).unwrap().into_literal();
+        assert_eq!(v, LiteralValue::Text("nf".into()));
+
+        // Sortedness of a text lookup array is alphabetical: {"10"; "5"} is
+        // ascending for a binary search even though 10 > 5 as numbers.
+        let ascending_binary = lit(LiteralValue::Int(2));
+        let needle_six = lit(LiteralValue::Text("6".into()));
+        let next_smaller_mode = lit(LiteralValue::Int(-1));
+        let args = vec![
+            ArgumentHandle::new(&needle_six, &ctx),
+            ArgumentHandle::new(&texts, &ctx),
+            ArgumentHandle::new(&next_smaller_mode, &ctx),
+            ArgumentHandle::new(&ascending_binary, &ctx),
+        ];
+        let v = xmatch.dispatch(&args, &fctx).unwrap().into_literal();
+        assert_eq!(v, LiteralValue::Int(2));
+
+        // Alphabetically "10" < "2" < "5", whatever the digits say.
+        let needle = lit(LiteralValue::Text("2".into()));
+        let not_found = lit(LiteralValue::Text("nf".into()));
+        let next_smaller = lit(LiteralValue::Int(-1));
+        let args = vec![
+            ArgumentHandle::new(&needle, &ctx),
+            ArgumentHandle::new(&texts, &ctx),
+            ArgumentHandle::new(&names, &ctx),
+            ArgumentHandle::new(&not_found, &ctx),
+            ArgumentHandle::new(&next_smaller, &ctx),
+        ];
+        let v = xlookup.dispatch(&args, &fctx).unwrap().into_literal();
+        assert_eq!(v, LiteralValue::Text("ten".into()));
     }
 
     #[test]
