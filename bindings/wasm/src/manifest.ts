@@ -1,4 +1,4 @@
-export type FioValueType = 'string' | 'number' | 'integer' | 'boolean' | 'date' | 'datetime';
+export type FioValueType = 'string' | 'number' | 'integer' | 'boolean' | 'date' | 'datetime' | 'any';
 export interface FioConstraints { min?: number | null; max?: number | null; enum?: unknown[] | null; pattern?: string | null; nullable?: boolean | null }
 export interface FioUnits { currency?: string | null }
 export type FioFieldSelector = { a1: string } | { name: string } | { struct_ref: string };

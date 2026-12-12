@@ -276,6 +276,11 @@ fn validate_literal(
 
 fn ensure_type(value_type: ValueType, value: &LiteralValue) -> Result<(), String> {
     match value_type {
+        ValueType::Any => match value {
+            LiteralValue::Pending => Err("pending value is incomplete".into()),
+            LiteralValue::Array(_) => Err("expected scalar spreadsheet value".into()),
+            _ => Ok(()),
+        },
         ValueType::String => {
             if matches!(value, LiteralValue::Text(_)) {
                 Ok(())
@@ -484,7 +489,7 @@ fn coerce_literal_to_declared(
                 .unwrap_or(LiteralValue::Number(n)),
             other => other,
         },
-        ValueType::String | ValueType::Boolean => value,
+        ValueType::Any | ValueType::String | ValueType::Boolean => value,
     }
 }
 
@@ -563,6 +568,103 @@ mod coerce_tests {
                 DateSystem::Excel1900
             ),
             LiteralValue::Int(3)
+        );
+    }
+
+    #[test]
+    fn any_preserves_scalar_kinds_and_rejects_incomplete_or_array_values() {
+        let values = vec![
+            LiteralValue::Text("0".into()),
+            LiteralValue::Number(0.0),
+            LiteralValue::Int(4),
+            LiteralValue::Boolean(false),
+            LiteralValue::Empty,
+            LiteralValue::Date(d(2026, 9, 18)),
+            LiteralValue::Error(formualizer_common::ExcelError::new(
+                formualizer_common::ExcelErrorKind::Na,
+            )),
+        ];
+        for value in values {
+            assert!(ensure_type(ValueType::Any, &value).is_ok(), "{value:?}");
+            assert_eq!(
+                coerce_literal_to_declared(ValueType::Any, value.clone(), DateSystem::Excel1900),
+                value
+            );
+        }
+        assert!(ensure_type(ValueType::Any, &LiteralValue::Pending).is_err());
+        assert!(
+            ensure_type(
+                ValueType::Any,
+                &LiteralValue::Array(vec![vec![LiteralValue::Number(1.0)]])
+            )
+            .is_err()
+        );
+    }
+
+    fn constraints(
+        min: Option<f64>,
+        max: Option<f64>,
+        r#enum: Option<Vec<JsonValue>>,
+    ) -> Constraints {
+        Constraints {
+            min,
+            max,
+            r#enum,
+            pattern: None,
+            nullable: None,
+        }
+    }
+
+    #[test]
+    fn any_min_max_bounds_numbers_and_rejects_non_numeric_values() {
+        let bounds = constraints(Some(0.0), Some(10.0), None);
+        assert!(enforce_constraints(ValueType::Any, &LiteralValue::Number(5.0), &bounds).is_ok());
+        assert!(enforce_constraints(ValueType::Any, &LiteralValue::Int(10), &bounds).is_ok());
+        assert!(enforce_constraints(ValueType::Any, &LiteralValue::Number(-1.0), &bounds).is_err());
+        assert!(enforce_constraints(ValueType::Any, &LiteralValue::Number(11.0), &bounds).is_err());
+        // With `min`/`max` set, a non-numeric value fails validation.
+        assert!(
+            enforce_constraints(ValueType::Any, &LiteralValue::Text("5".into()), &bounds).is_err()
+        );
+    }
+
+    #[test]
+    fn any_enum_matches_json_scalar_equality() {
+        let entries: Vec<JsonValue> =
+            serde_json::from_str(r#"[1, 0, 2.5, "1", "a", true, null]"#).unwrap();
+        let literals = [
+            LiteralValue::Number(1.0),
+            LiteralValue::Int(1),
+            LiteralValue::Number(0.0),
+            LiteralValue::Int(0),
+            LiteralValue::Number(2.5),
+            LiteralValue::Text("1".into()),
+            LiteralValue::Text("a".into()),
+            LiteralValue::Text("b".into()),
+            LiteralValue::Boolean(true),
+            LiteralValue::Boolean(false),
+        ];
+        for entry in &entries {
+            let allowed = constraints(None, None, Some(vec![entry.clone()]));
+            for literal in &literals {
+                let linear = literal_to_json(literal).is_some_and(|json| json == *entry);
+                let accepted = enforce_constraints(ValueType::Any, literal, &allowed).is_ok();
+                assert_eq!(accepted, linear, "{literal:?} in [{entry}]");
+            }
+        }
+        // Text keeps matching text exactly.
+        let text = LiteralValue::Text("2026-01-02T09:30:00".into());
+        assert!(
+            enforce_constraints(
+                ValueType::Any,
+                &text,
+                &constraints(
+                    None,
+                    None,
+                    Some(vec![JsonValue::from("2026-01-02T09:30:00")])
+                )
+            )
+            .is_ok()
         );
     }
 }

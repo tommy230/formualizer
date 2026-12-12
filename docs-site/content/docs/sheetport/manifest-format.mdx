@@ -107,10 +107,11 @@ SheetPort supports several base types:
 - `boolean`: True/False.
 - `date`: ISO-8601 date.
 - `datetime`: ISO-8601 date and time.
+- `any`: Any scalar value (text, number, boolean, date/time, error or empty), kept in its native kind with no coercion.
 
 ### Constraints
 You can add validation rules to any schema:
-- `min` / `max`: For numbers and integers.
+- `min` / `max`: For numbers, integers and `any`. On an `any` port, a non-numeric value fails validation when `min` or `max` is set.
 - `pattern`: A regex for strings.
 - `enum`: A list of allowed values.
 

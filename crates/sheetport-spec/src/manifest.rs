@@ -664,6 +664,13 @@ pub enum ValueType {
     Boolean,
     Date,
     Datetime,
+    // Any scalar spreadsheet value (text, number, boolean, date/time, error
+    // or empty). Values keep their native kind: no coercion is applied.
+    // `min`/`max` are allowed, but when either is set the value must be
+    // numeric: a non-numeric value (text, boolean, ...) fails validation.
+    // `enum` entries may be any JSON scalar. (Plain comment, not a doc comment, so
+    // the generated schema stays a flat string enum.)
+    Any,
 }
 
 /// Constraints applied to a port or field.
@@ -865,13 +872,13 @@ fn validate_constraints(
     }
 
     if let Some(vt) = value_type {
-        if constraints.min.is_some() && !is_numeric_type(vt) {
+        if constraints.min.is_some() && !matches!(vt, ValueType::Any) && !is_numeric_type(vt) {
             issues.push(ManifestIssue::new(
                 format!("{}.min", base_path),
                 format!("`min` constraint requires numeric type, found `{vt:?}`"),
             ));
         }
-        if constraints.max.is_some() && !is_numeric_type(vt) {
+        if constraints.max.is_some() && !matches!(vt, ValueType::Any) && !is_numeric_type(vt) {
             issues.push(ManifestIssue::new(
                 format!("{}.max", base_path),
                 format!("`max` constraint requires numeric type, found `{vt:?}`"),
@@ -914,6 +921,10 @@ fn is_numeric_type(vt: ValueType) -> bool {
 fn validate_enum_candidate(vt: ValueType, candidate: &JsonValue) -> Result<(), String> {
     use serde_json::Value as J;
     match vt {
+        ValueType::Any => match candidate {
+            J::Null | J::Bool(_) | J::Number(_) | J::String(_) => Ok(()),
+            _ => Err("any enum entries must be JSON scalar values".into()),
+        },
         ValueType::String => match candidate {
             J::String(_) => Ok(()),
             other => Err(format!(

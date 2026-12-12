@@ -220,7 +220,11 @@ schema: { type: number }
 
 `type` is one of:
 
-- `string`, `number`, `integer`, `boolean`, `date`, `datetime`
+- `string`, `number`, `integer`, `boolean`, `date`, `datetime`, `any`
+
+`any` accepts any scalar spreadsheet value (text, number, boolean, date/time,
+error or empty) and keeps its native kind: no coercion is applied. It is also
+valid as a range `cell_type` and as a table column `type`.
 
 ### 7.2 Record schema
 
@@ -255,9 +259,11 @@ schema:
 
 Constraints may appear on a port or on record fields.
 
-- `min` / `max` apply to numeric types.
+- `min` / `max` apply to numeric types and to `any`. On an `any` port, a
+  non-numeric value (text, boolean, ...) fails validation when `min` or `max`
+  is set.
 - `pattern` is a regex applied to the string representation of the value.
-- `enum` is an explicit allow-list.
+- `enum` is an explicit allow-list. For `any`, entries may be any JSON scalar.
 - `nullable` determines whether blank/null values are permitted.
 
 ### 8.1 Enum semantics (exact equality)

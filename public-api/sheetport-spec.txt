@@ -250,6 +250,7 @@ pub fn sheetport_spec::TableKind::serialize<__S>(&self, __S) -> core::result::Re
 impl<'de> serde_core::de::Deserialize<'de> for sheetport_spec::TableKind
 pub fn sheetport_spec::TableKind::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub enum sheetport_spec::ValueType
+pub sheetport_spec::ValueType::Any
 pub sheetport_spec::ValueType::Boolean
 pub sheetport_spec::ValueType::Date
 pub sheetport_spec::ValueType::Datetime
