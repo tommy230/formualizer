@@ -317,9 +317,10 @@ impl Function for ChooseColsFn {
             if let LiteralValue::Error(e) = v {
                 return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(e)));
             }
-            let raw = match v {
-                LiteralValue::Int(i) => i,
-                LiteralValue::Number(n) => n as i64,
+            // A number argument: numeric text and logicals coerce (`"2"` is
+            // 2, `TRUE` is 1), a date is its serial, a fraction truncates.
+            let raw = match crate::coercion::to_serial_lenient(&v, _ctx.date_system()) {
+                Ok(n) if n.is_finite() => n.trunc() as i64,
                 _ => {
                     return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
                         ExcelError::new(ExcelErrorKind::Value),
@@ -331,17 +332,22 @@ impl Function for ChooseColsFn {
                     ExcelError::new(ExcelErrorKind::Value),
                 )));
             }
+            // Checked narrowing: a huge index (`"4294967297"`) is #VALUE!,
+            // never a wrapped position on a 32-bit target.
             let adj = if raw > 0 {
-                raw - 1
+                usize::try_from(raw - 1).ok()
             } else {
-                (cols as i64) + raw
+                i64::try_from(cols)
+                    .ok()
+                    .and_then(|len| len.checked_add(raw))
+                    .and_then(|i| usize::try_from(i).ok())
             };
-            if adj < 0 || adj as usize >= cols {
+            let Some(adj) = adj.filter(|&i| i < cols) else {
                 return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
                     ExcelError::new(ExcelErrorKind::Value),
                 )));
-            }
-            indices.push(adj as usize);
+            };
+            indices.push(adj);
         }
         // The cell budget does not bound text, and a repeated index copies a
         // column again (`CHOOSECOLS(x,1,1,1)`): charge every copied element.
@@ -482,9 +488,10 @@ impl Function for ChooseRowsFn {
             if let LiteralValue::Error(e) = v {
                 return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(e)));
             }
-            let raw = match v {
-                LiteralValue::Int(i) => i,
-                LiteralValue::Number(n) => n as i64,
+            // A number argument: numeric text and logicals coerce (`"2"` is
+            // 2, `TRUE` is 1), a date is its serial, a fraction truncates.
+            let raw = match crate::coercion::to_serial_lenient(&v, _ctx.date_system()) {
+                Ok(n) if n.is_finite() => n.trunc() as i64,
                 _ => {
                     return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
                         ExcelError::new(ExcelErrorKind::Value),
@@ -496,17 +503,22 @@ impl Function for ChooseRowsFn {
                     ExcelError::new(ExcelErrorKind::Value),
                 )));
             }
+            // Checked narrowing: a huge index (`"4294967297"`) is #VALUE!,
+            // never a wrapped position on a 32-bit target.
             let adj = if raw > 0 {
-                raw - 1
+                usize::try_from(raw - 1).ok()
             } else {
-                (rows as i64) + raw
+                i64::try_from(rows)
+                    .ok()
+                    .and_then(|len| len.checked_add(raw))
+                    .and_then(|i| usize::try_from(i).ok())
             };
-            if adj < 0 || adj as usize >= rows {
+            let Some(adj) = adj.filter(|&i| i < rows) else {
                 return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
                     ExcelError::new(ExcelErrorKind::Value),
                 )));
-            }
-            indices.push(adj as usize);
+            };
+            indices.push(adj);
         }
         // The cell budget does not bound text, and a repeated index copies a
         // row again (`CHOOSEROWS(x,1,1,1)`): charge every copied element.

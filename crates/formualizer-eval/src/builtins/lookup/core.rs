@@ -540,7 +540,7 @@ pub struct VLookupFn;
 /// Max args: 4
 /// Variadic: false
 /// Signature: VLOOKUP(arg1: any@scalar, arg2: any@range, arg3: number@scalar, arg4?: logical@scalar)
-/// Arg schema: arg1{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}; arg2{kinds=any,required=true,shape=range,by_ref=false,coercion=None,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberStrict,max=None,repeating=None,default=false}; arg4{kinds=logical,required=false,shape=scalar,by_ref=false,coercion=Logical,max=None,repeating=None,default=true}
+/// Arg schema: arg1{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}; arg2{kinds=any,required=true,shape=range,by_ref=false,coercion=None,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg4{kinds=logical,required=false,shape=scalar,by_ref=false,coercion=Logical,max=None,repeating=None,default=true}
 /// Caps: PURE, LOOKUP
 /// [formualizer-docgen:schema:end]
 impl Function for VLookupFn {
@@ -580,13 +580,13 @@ impl Function for VLookupFn {
                     repeating: None,
                     default: None,
                 },
-                // col_index_num (strict number)
+                // col_index_num (number; numeric text and logicals coerce)
                 ArgSchema {
                     kinds: smallvec::smallvec![ArgKind::Number],
                     required: true,
                     by_ref: false,
                     shape: ShapeKind::Scalar,
-                    coercion: CoercionPolicy::NumberStrict,
+                    coercion: CoercionPolicy::NumberLenientText,
                     max: None,
                     repeating: None,
                     default: None,
@@ -637,6 +637,26 @@ impl Function for VLookupFn {
     }
 }
 
+/// The 1-based column/row index of VLOOKUP/HLOOKUP, coerced like any number
+/// argument: numeric text and logicals are numbers (`"2"` is 2, `TRUE` is 1),
+/// a date is its serial, and a fraction truncates. The inner `Err` is the
+/// cell's error: the argument's own error, or `#VALUE!` for non-numeric text.
+fn table_index_arg<'b>(
+    arg: &ArgumentHandle<'_, 'b>,
+    ctx: &dyn FunctionContext<'b>,
+) -> Result<Result<i64, ExcelError>, ExcelError> {
+    let value = arg.value()?.into_literal();
+    Ok(
+        crate::coercion::to_serial_lenient(&value, ctx.date_system()).and_then(|n| {
+            if n.is_finite() {
+                Ok(n.trunc() as i64)
+            } else {
+                Err(ExcelError::new(ExcelErrorKind::Value))
+            }
+        }),
+    )
+}
+
 /// Validate the return column only after a row matches. A lookup miss takes
 /// priority over a column above the table width.
 fn vlookup_result_column(index: i64, width: usize) -> Result<usize, ExcelError> {
@@ -658,14 +678,9 @@ impl VLookupFn {
         }
         // Try to get table as reference, fall back to array literal
         let table_ref_opt = args[1].as_reference_or_eval().ok();
-        let col_index = match args[2].value()?.into_literal() {
-            LiteralValue::Int(i) => i,
-            LiteralValue::Number(n) => n as i64,
-            _ => {
-                return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
-                    ExcelError::new(ExcelErrorKind::Value),
-                )));
-            }
+        let col_index = match table_index_arg(&args[2], ctx)? {
+            Ok(index) => index,
+            Err(error) => return Ok(CalcValue::Scalar(LiteralValue::Error(error))),
         };
         if col_index < 1 {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
@@ -830,7 +845,7 @@ pub struct HLookupFn;
 /// Max args: 4
 /// Variadic: false
 /// Signature: HLOOKUP(arg1: any@scalar, arg2: any@range, arg3: number@scalar, arg4?: logical@scalar)
-/// Arg schema: arg1{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}; arg2{kinds=any,required=true,shape=range,by_ref=false,coercion=None,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberStrict,max=None,repeating=None,default=false}; arg4{kinds=logical,required=false,shape=scalar,by_ref=false,coercion=Logical,max=None,repeating=None,default=true}
+/// Arg schema: arg1{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}; arg2{kinds=any,required=true,shape=range,by_ref=false,coercion=None,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg4{kinds=logical,required=false,shape=scalar,by_ref=false,coercion=Logical,max=None,repeating=None,default=true}
 /// Caps: PURE, LOOKUP
 /// [formualizer-docgen:schema:end]
 impl Function for HLookupFn {
@@ -870,13 +885,13 @@ impl Function for HLookupFn {
                     repeating: None,
                     default: None,
                 },
-                // row_index_num (strict number)
+                // row_index_num (number; numeric text and logicals coerce)
                 ArgSchema {
                     kinds: smallvec::smallvec![ArgKind::Number],
                     required: true,
                     by_ref: false,
                     shape: ShapeKind::Scalar,
-                    coercion: CoercionPolicy::NumberStrict,
+                    coercion: CoercionPolicy::NumberLenientText,
                     max: None,
                     repeating: None,
                     default: None,
@@ -929,14 +944,9 @@ impl HLookupFn {
     ) -> Result<crate::traits::CalcValue<'b>, ExcelError> {
         // Try to get table as reference, fall back to array literal
         let table_ref_opt = args[1].as_reference_or_eval().ok();
-        let row_index = match args[2].value()?.into_literal() {
-            LiteralValue::Int(i) => i,
-            LiteralValue::Number(n) => n as i64,
-            _ => {
-                return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
-                    ExcelError::new(ExcelErrorKind::Value),
-                )));
-            }
+        let row_index = match table_index_arg(&args[2], ctx)? {
+            Ok(index) => index,
+            Err(error) => return Ok(CalcValue::Scalar(LiteralValue::Error(error))),
         };
         if row_index < 1 {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
@@ -949,11 +959,12 @@ impl HLookupFn {
             let current_sheet = ctx.current_sheet();
             let rv = ctx.resolve_range_view(&table_ref, current_sheet)?;
             let (rows, cols) = rv.dims();
-            if row_index as usize > rows {
-                return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
-                    ExcelError::new(ExcelErrorKind::Ref),
-                )));
-            }
+            // Checked narrowing: a huge index (`"4294967297"`) is #REF!, never
+            // a wrapped row on a 32-bit target.
+            let target_row_idx = match vlookup_result_column(row_index, rows) {
+                Ok(row) => row,
+                Err(error) => return Ok(CalcValue::Scalar(LiteralValue::Error(error))),
+            };
             let col_idx_opt = if approximate {
                 if let Some(index) = ctx.get_lookup_index(&rv, LookupAxis::RowInView(0)) {
                     // Cached sorted projection on the lookup index: O(1) sortedness
@@ -987,7 +998,6 @@ impl HLookupFn {
 
             match col_idx_opt {
                 Some(i) => {
-                    let target_row_idx = (row_index - 1) as usize;
                     // Empty stays Empty, as in VLOOKUP.
                     let v = rv.get_cell(target_row_idx, i);
                     Ok(crate::traits::CalcValue::Scalar(v))
@@ -1009,11 +1019,12 @@ impl HLookupFn {
                 )));
             }
             let height = table.len();
-            if row_index as usize > height {
-                return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
-                    ExcelError::new(ExcelErrorKind::Ref),
-                )));
-            }
+            // Checked narrowing: a huge index (`"4294967297"`) is #REF!, never
+            // a wrapped row on a 32-bit target.
+            let target_row_idx = match vlookup_result_column(row_index, height) {
+                Ok(row) => row,
+                Err(error) => return Ok(CalcValue::Scalar(LiteralValue::Error(error))),
+            };
 
             // First row values for lookup
             let first_row: Vec<LiteralValue> = table.first().cloned().unwrap_or_default();
@@ -1026,7 +1037,6 @@ impl HLookupFn {
 
             match col_idx_opt {
                 Some(i) => {
-                    let target_row_idx = (row_index - 1) as usize;
                     let val = table
                         .get(target_row_idx)
                         .and_then(|r| r.get(i))

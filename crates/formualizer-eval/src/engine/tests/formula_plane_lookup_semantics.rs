@@ -346,6 +346,71 @@ fn vlookup_first_match_with_duplicates() {
 }
 
 #[test]
+fn table_and_choose_indexes_coerce_like_number_arguments() {
+    let mut engine = engine_with_config(EvalConfig::default());
+    // T!A1:C3: keys 1..3, their tenfold, their hundredfold.
+    for row in 1..=3u32 {
+        number(&mut engine, "T", row, 1, row as f64);
+        number(&mut engine, "T", row, 2, row as f64 * 10.0);
+        number(&mut engine, "T", row, 3, row as f64 * 100.0);
+    }
+    let formulas = [
+        "=VLOOKUP(2,T!A1:C3,\"3\",FALSE)",
+        "=VLOOKUP(2,T!A1:C3,TRUE,FALSE)",
+        "=VLOOKUP(2,T!A1:C3,2.9,FALSE)",
+        "=HLOOKUP(1,T!A1:C3,\" 2 \",FALSE)",
+        "=HLOOKUP(1,T!A1:C3,TRUE,FALSE)",
+        "=CHOOSECOLS(T!A2:C2,\"2\")",
+        "=CHOOSEROWS(T!B1:B3,TRUE)",
+        "=CHOOSECOLS(T!A2:C2,\"-1\")",
+        // the index's own error, and non-numeric text, stay errors
+        "=VLOOKUP(2,T!A1:C3,1/0,FALSE)",
+        "=HLOOKUP(1,T!A1:C3,NA(),FALSE)",
+        "=VLOOKUP(2,T!A1:C3,\"x\",FALSE)",
+        "=CHOOSECOLS(T!A2:C2,\"x\")",
+        // a huge index is out of range, never a position wrapped to 32 bits
+        "=VLOOKUP(2,T!A1:C3,\"4294967297\",FALSE)",
+        "=HLOOKUP(1,T!A1:C3,\"4294967297\",FALSE)",
+        "=HLOOKUP(1,{1,2;3,4},4294967297,FALSE)",
+        "=CHOOSECOLS(T!A2:C2,\"4294967297\")",
+        "=CHOOSEROWS(T!B1:B3,-4294967297)",
+        "=CHOOSEROWS(T!B1:B3,1E300)",
+    ];
+    for (i, f) in formulas.iter().enumerate() {
+        formula(&mut engine, "Out", i as u32 + 1, 1, f);
+    }
+    engine.evaluate_all().unwrap();
+    let got: Vec<_> = (1..=formulas.len() as u32)
+        .map(|r| engine.get_cell_value("Out", r, 1))
+        .collect();
+    let n = |v: f64| Some(LiteralValue::Number(v));
+    let e = |kind| Some(LiteralValue::Error(ExcelError::new(kind)));
+    assert_eq!(
+        got,
+        vec![
+            n(200.0),
+            n(2.0),
+            n(20.0),
+            n(2.0),
+            n(1.0),
+            n(20.0),
+            n(10.0),
+            n(200.0),
+            e(ExcelErrorKind::Div),
+            e(ExcelErrorKind::Na),
+            e(ExcelErrorKind::Value),
+            e(ExcelErrorKind::Value),
+            e(ExcelErrorKind::Ref),
+            e(ExcelErrorKind::Ref),
+            e(ExcelErrorKind::Ref),
+            e(ExcelErrorKind::Value),
+            e(ExcelErrorKind::Value),
+            e(ExcelErrorKind::Value),
+        ]
+    );
+}
+
+#[test]
 fn xlookup_forward_first_match() {
     single_formula_parity(
         |engine| {
