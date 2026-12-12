@@ -360,6 +360,41 @@ fn normal_and_shared_formulas_expand_like_the_engine() {
 }
 
 #[test]
+fn array_formulas_not_anchored_at_their_cell_keep_their_array_kind() {
+    // `ref` names a fence that does not start at the formula's own cell, so no
+    // array fence owns the record; it must still not read as `Normal`.
+    let bytes = Package::new()
+        .sheet(
+            "Arr",
+            &sheet_data(concat!(
+                r#"<row r="1">"#,
+                r#"<c r="A1"><v>1</v></c>"#,
+                r#"<c r="C1"><f t="array" ref="D1">A1:A3*2</f><v>2</v></c>"#,
+                r#"<c r="E1"><f t="array" ref="F1:F3">A1:A3*3</f><v>3</v></c>"#,
+                r#"</row>"#,
+                r#"<row r="2"><c r="A2"><v>2</v></c></row>"#,
+                r#"<row r="3"><c r="A3"><v>3</v></c></row>"#,
+            )),
+        )
+        .build();
+    let snapshot = snapshot(&bytes);
+    let f = |row, col| formula(&snapshot, "Arr", row, col);
+    assert_eq!(f(1, 3).text, "=A1:A3*2");
+    assert_eq!(
+        f(1, 3).kind,
+        CompilerFormulaKind::LegacyCseArray {
+            ref_rect: Some((1, 4, 1, 4))
+        }
+    );
+    assert_eq!(
+        f(1, 5).kind,
+        CompilerFormulaKind::LegacyCseArray {
+            ref_rect: Some((1, 6, 3, 6))
+        }
+    );
+}
+
+#[test]
 fn dynamic_arrays_legacy_cse_arrays_and_data_tables_are_distinguished() {
     let bytes = Package::new()
         .metadata(XLDAPR_METADATA)

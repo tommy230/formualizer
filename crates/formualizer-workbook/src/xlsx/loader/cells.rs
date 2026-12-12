@@ -467,8 +467,21 @@ pub(super) fn scan(
                                         ),
                                         None => None,
                                     };
-                                    if let Some(array) = array {
-                                        sink.arrays.push(array);
+                                    match array {
+                                        Some(array) => sink.arrays.push(array),
+                                        // The record is still an array formula: keep
+                                        // its declared extent for the compiler snapshot.
+                                        None => {
+                                            sink.unanchored_arrays.push(super::UnanchoredArray {
+                                                cell: (pos.0 + 1, pos.1 + 1),
+                                                declared: range
+                                                    .and_then(|range| {
+                                                        std::str::from_utf8(range).ok()
+                                                    })
+                                                    .and_then(declared_rect),
+                                                dynamic: dynamic.is_some(),
+                                            })
+                                        }
                                     }
                                 }
                             }
@@ -881,6 +894,15 @@ fn dimension(raw: &[u8]) -> Result<SourceRect> {
             col: end.1,
         },
     })
+}
+
+/// A `ref` attribute as a 1-based `(first_row, first_col, last_row, last_col)`.
+fn declared_rect(range: &str) -> Option<(u32, u32, u32, u32)> {
+    let range = range.trim();
+    let (start, end) = range.split_once(':').unwrap_or((range, range));
+    let (r1, c1, _, _) = formualizer_common::coord::parse_a1_1based(start).ok()?;
+    let (r2, c2, _, _) = formualizer_common::coord::parse_a1_1based(end).ok()?;
+    Some((r1.min(r2), c1.min(c2), r1.max(r2), c1.max(c2)))
 }
 
 #[cfg(test)]
