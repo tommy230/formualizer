@@ -1538,7 +1538,10 @@ fn filter_dense_text_copies_stop_at_the_array_text_budget() {
     // and multi-row range with a wide corner tail both exceed a 1 MiB budget.
     for (formula, expected_default) in [
         ("=SUM(LEN(FILTER(2:2&REPT(\"x\",1000),TRUE)))", 16_384_000.0),
-        ("=SUM(LEN(FILTER(2:5&REPT(\"x\",1000),TRUE)))", 65_536_000.0),
+        (
+            "=SUM(LEN(FILTER(2:5&REPT(\"x\",1000),{TRUE;TRUE;TRUE;TRUE})))",
+            65_536_000.0,
+        ),
     ] {
         assert!(
             is_error(

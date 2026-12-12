@@ -3086,14 +3086,17 @@ impl Function for PivotByFn {
 
 #[derive(Debug)]
 pub struct FilterFn;
-/// Filters rows from an array using a Boolean include mask.
+/// Filters rows or columns from an array using a Boolean include mask.
 ///
-/// `FILTER` returns only rows where the include condition evaluates to true.
+/// `FILTER` returns rows for a vertical mask and columns for a horizontal mask.
 ///
 /// # Remarks
-/// - `include` must have the same row count as `array`, or a single row used as broadcast.
-/// - A row is kept if any include cell for that row is truthy.
-/// - If no rows match, `if_empty` is returned when supplied; otherwise `#CALC!`.
+/// - `include` must be one column as tall as `array` (selects rows) or one row as wide as
+///   `array` (selects columns).
+/// - Mask entries are read in order: numbers are zero/nonzero, blank is FALSE, the first error
+///   is the result and the first text entry (even `"TRUE"`) returns `#VALUE!`.
+/// - A date, time or duration entry is its serial, so midnight and a zero duration are FALSE.
+/// - If nothing matches, `if_empty` is returned when supplied; otherwise `#CALC!`.
 /// - Dimension mismatches return `#VALUE!`.
 /// - Results spill as dynamic arrays.
 ///
@@ -3131,7 +3134,7 @@ pub struct FilterFn;
 ///   - q: "What happens when include has no TRUE rows?"
 ///     a: "FILTER returns if_empty when provided; otherwise it returns #CALC! to signal an empty result set."
 ///   - q: "How strict is include shape matching?"
-///     a: "include must match array row count or be a single broadcast row; incompatible dimensions return #VALUE!."
+///     a: "include must be a column matching the array's rows or a row matching its columns; any other shape returns #VALUE!."
 /// ```
 /// [formualizer-docgen:schema:start]
 /// Name: FILTER
@@ -3227,86 +3230,120 @@ impl Function for FilterFn {
         if let Some(e) = include_view.cell_materialization_error() {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(e)));
         }
-        if include_rows != array_rows && include_rows != 1 {
+        // Excel: `include` is one column as tall as `array` (keeps rows) or
+        // one row as wide as `array` (keeps columns); any other shape,
+        // including a scalar against a multi-row array, is #VALUE!.
+        let vertical = include_rows == array_rows && include_cols == 1;
+        let horizontal = !vertical && include_rows == 1 && include_cols == array_cols;
+        if !vertical && !horizontal {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
                 ExcelError::new(ExcelErrorKind::Value),
             )));
         }
-
-        let (array_ar, _) = array_view.active_dims();
-        let (include_ar, include_ac) = include_view.active_dims();
-        let active_rows = if include_rows == 1 {
-            array_ar
-        } else {
-            array_ar.max(include_ar).min(array_rows)
-        };
-
-        let row_matches_include = |include_r: usize| -> bool {
-            let check_cols = include_ac.min(include_cols);
-            for c in 0..check_cols {
-                if include_view.get_cell(include_r, c).is_truthy() {
-                    return true;
-                }
-            }
-            if check_cols < include_cols {
-                let tail_cell = if include_r < include_ar {
-                    include_view.right_tail_cell(include_r)
-                } else {
-                    include_view.corner_tail_cell()
-                };
-                if tail_cell.is_truthy() {
-                    return true;
-                }
-            }
-            false
-        };
+        let error = |e: ExcelError| Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(e)));
 
         let mut poll = super::super::utils::WorkPoll::new(_ctx.cancellation_token());
         let mut text_meter = crate::engine::resource_ledger::ArrayTextMeter::new(
             _ctx.materialized_array_text_bytes(),
         );
-        let mut result: Vec<Vec<LiteralValue>> = Vec::new();
-        for r in 0..active_rows {
-            poll.advance(array_cols as u64 + include_ac.min(include_cols) as u64 + 1)?;
-            let include_r = if include_rows == array_rows { r } else { 0 };
-            if row_matches_include(include_r) {
-                let mut row_out: Vec<LiteralValue> = Vec::with_capacity(array_cols);
-                for c in 0..array_cols {
+        let (array_ar, array_ac) = array_view.active_dims();
+
+        if horizontal {
+            // Decide every column first, in scan order: the first error or
+            // text entry of the mask is the result.
+            let mut selected: Vec<usize> = Vec::new();
+            for c in 0..array_cols {
+                poll.advance(1)?;
+                match filter_include_flag(include_view.get_cell(0, c), _ctx.date_system()) {
+                    Ok(true) => selected.push(c),
+                    Ok(false) => {}
+                    Err(e) => return error(e),
+                }
+            }
+            if selected.is_empty() {
+                return filter_if_empty(args);
+            }
+            let core_rows = array_ar.min(array_rows);
+            let mut result: Vec<Vec<LiteralValue>> = Vec::with_capacity(core_rows);
+            for r in 0..core_rows {
+                poll.advance(selected.len() as u64)?;
+                let mut row_out: Vec<LiteralValue> = Vec::with_capacity(selected.len());
+                for &c in &selected {
                     let cell = array_view.get_cell(r, c);
                     if let Err(err) = text_meter.charge(&cell) {
-                        return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(err)));
+                        return error(err);
                     }
                     row_out.push(cell);
                 }
                 result.push(row_out);
             }
+            let tail_rows = array_rows - core_rows;
+            if tail_rows == 0 {
+                return Ok(crate::traits::CalcValue::Range(
+                    crate::engine::range_view::RangeView::from_owned_rows(
+                        result,
+                        _ctx.date_system(),
+                    ),
+                ));
+            }
+            let mut bottom_tail = Vec::with_capacity(selected.len());
+            for &c in &selected {
+                let cell = if c < array_ac {
+                    array_view.bottom_tail_cell(c)
+                } else {
+                    array_view.corner_tail_cell()
+                };
+                if let Err(err) = text_meter.charge(&cell) {
+                    return error(err);
+                }
+                bottom_tail.push(cell);
+            }
+            return Ok(filter_core_and_tail(
+                result,
+                tail_rows,
+                selected.len(),
+                bottom_tail,
+                &array_view,
+                _ctx,
+            ));
+        }
+
+        // Vertical mask: rows past both active extents share one tail value.
+        let (include_ar, include_ac) = include_view.active_dims();
+        let active_rows = array_ar.max(include_ar).min(array_rows);
+        let mut result: Vec<Vec<LiteralValue>> = Vec::new();
+        for r in 0..active_rows {
+            poll.advance(array_cols as u64 + 1)?;
+            match filter_include_flag(include_view.get_cell(r, 0), _ctx.date_system()) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => return error(e),
+            }
+            let mut row_out: Vec<LiteralValue> = Vec::with_capacity(array_cols);
+            for c in 0..array_cols {
+                let cell = array_view.get_cell(r, c);
+                if let Err(err) = text_meter.charge(&cell) {
+                    return error(err);
+                }
+                row_out.push(cell);
+            }
+            result.push(row_out);
         }
 
         let tail_rows = array_rows - active_rows;
         if tail_rows > 0 {
-            let tail_matches = if include_rows == 1 {
-                row_matches_include(0)
+            let tail_include = if include_ac > 0 {
+                include_view.bottom_tail_cell(0)
             } else {
-                let mut matched = false;
-                let check_cols = include_ac.min(include_cols);
-                for c in 0..check_cols {
-                    if include_view.bottom_tail_cell(c).is_truthy() {
-                        matched = true;
-                        break;
-                    }
-                }
-                if !matched
-                    && check_cols < include_cols
-                    && include_view.corner_tail_cell().is_truthy()
-                {
-                    matched = true;
-                }
-                matched
+                include_view.corner_tail_cell()
+            };
+            let tail_matches = match filter_include_flag(tail_include, _ctx.date_system()) {
+                Ok(keep) => keep,
+                Err(e) => return error(e),
             };
 
             if tail_matches {
                 poll.advance(array_cols as u64)?;
-                let (_, array_ac) = array_view.active_dims();
                 let mut bottom_tail = Vec::with_capacity(array_cols);
                 for c in 0..array_cols {
                     let cell = if c < array_ac {
@@ -3315,55 +3352,101 @@ impl Function for FilterFn {
                         array_view.corner_tail_cell()
                     };
                     if let Err(err) = text_meter.charge(&cell) {
-                        return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(err)));
+                        return error(err);
                     }
                     bottom_tail.push(cell);
                 }
-                let matched_core_rows = result.len();
-                let total_rows = matched_core_rows + tail_rows;
-                let mut ib = crate::arrow_store::IngestBuilder::new(
-                    "__tmp",
+                return Ok(filter_core_and_tail(
+                    result,
+                    tail_rows,
                     array_cols,
-                    32 * 1024,
-                    _ctx.date_system(),
-                );
-                for row in result {
-                    ib.append_row(&row).expect("append_row for FILTER");
-                }
-                let core_sheet = std::sync::Arc::new(ib.finish());
-                return Ok(crate::traits::CalcValue::Range(
-                    crate::engine::range_view::RangeView::from_core_and_tail(
-                        total_rows,
-                        array_cols,
-                        matched_core_rows,
-                        array_cols,
-                        core_sheet,
-                        Vec::new(),
-                        bottom_tail,
-                        LiteralValue::Empty,
-                        _ctx.cancellation_token(),
-                        _ctx.materialized_array_cells(),
-                    )
-                    // The matched tail is still stored once: keep the budget
-                    // a dense copy of it is charged against.
-                    .with_tail_text_budget(array_view.tail_text_budget()),
+                    bottom_tail,
+                    &array_view,
+                    _ctx,
                 ));
             }
         }
 
         if result.is_empty() {
-            if args.len() >= 3 {
-                return args[2].value();
-            }
-            return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
-                ExcelError::new(ExcelErrorKind::Calc),
-            )));
+            return filter_if_empty(args);
         }
 
         Ok(crate::traits::CalcValue::Range(
             crate::engine::range_view::RangeView::from_owned_rows(result, _ctx.date_system()),
         ))
     }
+}
+
+/// One FILTER include entry as a Boolean, as Excel reads the mask: numbers
+/// are zero/nonzero, blank is FALSE, an error is the result and text of any
+/// kind (`"TRUE"`, `"x"`, `""`) is `#VALUE!` (Excel does not coerce mask text).
+/// A date, time or duration is its serial in the workbook's date system, so
+/// midnight (`TIME(0,0,0)`) and a zero duration are FALSE.
+fn filter_include_flag(
+    value: LiteralValue,
+    date_system: crate::engine::DateSystem,
+) -> Result<bool, ExcelError> {
+    match value {
+        LiteralValue::Error(e) => Err(e),
+        LiteralValue::Text(_) => Err(ExcelError::new(ExcelErrorKind::Value)),
+        LiteralValue::Date(_)
+        | LiteralValue::DateTime(_)
+        | LiteralValue::Time(_)
+        | LiteralValue::Duration(_) => value
+            .as_serial_number_for(date_system)
+            .map(|serial| serial != 0.0)
+            .ok_or_else(|| ExcelError::new(ExcelErrorKind::Value)),
+        other => Ok(other.is_truthy()),
+    }
+}
+
+/// FILTER with nothing selected: the `if_empty` argument, else `#CALC!`.
+fn filter_if_empty<'b>(
+    args: &[ArgumentHandle<'_, 'b>],
+) -> Result<crate::traits::CalcValue<'b>, ExcelError> {
+    if args.len() >= 3 {
+        return args[2].value();
+    }
+    Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
+        ExcelError::new(ExcelErrorKind::Calc),
+    )))
+}
+
+/// Matched core rows followed by `tail_rows` copies of one uniform tail row,
+/// stored once.
+fn filter_core_and_tail<'b>(
+    core: Vec<Vec<LiteralValue>>,
+    tail_rows: usize,
+    cols: usize,
+    bottom_tail: Vec<LiteralValue>,
+    array_view: &crate::engine::range_view::RangeView<'_>,
+    ctx: &dyn FunctionContext<'b>,
+) -> crate::traits::CalcValue<'b> {
+    let matched_core_rows = core.len();
+    let total_rows = matched_core_rows + tail_rows;
+    let mut ib =
+        crate::arrow_store::IngestBuilder::new("__tmp", cols, 32 * 1024, ctx.date_system());
+    for row in core {
+        ib.append_row(&row).expect("append_row for FILTER");
+    }
+    let core_sheet = std::sync::Arc::new(ib.finish());
+    crate::traits::CalcValue::Range(
+        crate::engine::range_view::RangeView::from_core_and_tail(
+            total_rows,
+            cols,
+            matched_core_rows,
+            cols,
+            core_sheet,
+            Vec::new(),
+            bottom_tail,
+            LiteralValue::Empty,
+            ctx.cancellation_token(),
+            ctx.materialized_array_cells(),
+        )
+        // The matched tail is still stored once: keep the budget a dense
+        // copy of it is charged against.
+        .with_tail_text_budget(array_view.tail_text_budget()),
+    )
 }
 
 /* ───────────────────────── UNIQUE() ───────────────────────── */
@@ -5683,6 +5766,250 @@ mod tests {
                         assert!(n.fract() == 0.0, "Value {n} is not a whole number");
                     }
                 }
+            }
+            other => panic!("expected array got {other:?}"),
+        }
+    }
+
+    /// The shared FILTER grid: A1:A3 = 5, 3, 8; B1:B3 = "x", "y", "x";
+    /// C1:C3 = 10, -2, 0; row 5 = 1, 0, TRUE (a horizontal mask).
+    fn filter_grid() -> TestWorkbook {
+        TestWorkbook::new()
+            .with_function(Arc::new(FilterFn))
+            .with_cell_a1("Sheet1", "A1", LiteralValue::Number(5.0))
+            .with_cell_a1("Sheet1", "A2", LiteralValue::Number(3.0))
+            .with_cell_a1("Sheet1", "A3", LiteralValue::Number(8.0))
+            .with_cell_a1("Sheet1", "B1", LiteralValue::Text("x".into()))
+            .with_cell_a1("Sheet1", "B2", LiteralValue::Text("y".into()))
+            .with_cell_a1("Sheet1", "B3", LiteralValue::Text("x".into()))
+            .with_cell_a1("Sheet1", "C1", LiteralValue::Number(10.0))
+            .with_cell_a1("Sheet1", "C2", LiteralValue::Number(-2.0))
+            .with_cell_a1("Sheet1", "C3", LiteralValue::Number(0.0))
+            .with_cell_a1("Sheet1", "A5", LiteralValue::Number(1.0))
+            .with_cell_a1("Sheet1", "B5", LiteralValue::Number(0.0))
+            .with_cell_a1("Sheet1", "C5", LiteralValue::Boolean(true))
+    }
+
+    fn eval_formula(formula: &str, wb: &TestWorkbook) -> LiteralValue {
+        crate::builtins::load_builtins();
+        let ctx = wb.interpreter();
+        let value = match ctx.evaluate_ast(&formualizer_parse::parser::parse(formula).unwrap()) {
+            Ok(value) => value.into_literal(),
+            Err(error) => LiteralValue::Error(error),
+        };
+        // Compare numbers by value whatever their storage.
+        match value {
+            LiteralValue::Int(i) => LiteralValue::Number(i as f64),
+            LiteralValue::Array(rows) => LiteralValue::Array(
+                rows.into_iter()
+                    .map(|row| {
+                        row.into_iter()
+                            .map(|v| match v {
+                                LiteralValue::Int(i) => LiteralValue::Number(i as f64),
+                                other => other,
+                            })
+                            .collect()
+                    })
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
+
+    fn error_kind(value: &LiteralValue) -> Option<ExcelErrorKind> {
+        match value {
+            LiteralValue::Error(e) => Some(e.kind),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn filter_horizontal_mask_selects_columns() {
+        // Excel: a 1xN include over an MxN array keeps the columns whose flag is
+        // nonzero (0 drops column B; TRUE and 1 keep A and C).
+        let wb = filter_grid();
+        let n = LiteralValue::Number;
+        assert_eq!(
+            eval_formula("=FILTER(A1:C3,A5:C5)", &wb),
+            LiteralValue::Array(vec![
+                vec![n(5.0), n(10.0)],
+                vec![n(3.0), n(-2.0)],
+                vec![n(8.0), n(0.0)],
+            ])
+        );
+        // A one-column array has one column to keep: a scalar mask is that
+        // column's flag.
+        assert_eq!(
+            eval_formula("=FILTER(A1:A3,TRUE)", &wb),
+            LiteralValue::Array(vec![vec![n(5.0)], vec![n(3.0)], vec![n(8.0)]])
+        );
+        // A mask matching neither axis is #VALUE!: no broadcasting of a single
+        // row or a scalar over the rows, and no multi-column masks.
+        for formula in [
+            "=FILTER(A1:C3,A5:B5)",
+            "=FILTER(A1:C3,TRUE)",
+            "=FILTER(A1:C3,A1:B3)",
+        ] {
+            let got = eval_formula(formula, &wb);
+            assert_eq!(
+                error_kind(&got),
+                Some(ExcelErrorKind::Value),
+                "{formula}: {got:?}"
+            );
+        }
+        // No selected column: if_empty, else #CALC!.
+        let none = filter_grid()
+            .with_cell_a1("Sheet1", "A5", LiteralValue::Number(0.0))
+            .with_cell_a1("Sheet1", "C5", LiteralValue::Boolean(false));
+        assert_eq!(
+            error_kind(&eval_formula("=FILTER(A1:C3,A5:C5)", &none)),
+            Some(ExcelErrorKind::Calc)
+        );
+        assert_eq!(
+            eval_formula("=FILTER(A1:C3,A5:C5,\"none\")", &none),
+            LiteralValue::Text("none".into())
+        );
+    }
+
+    #[test]
+    fn filter_horizontal_mask_errors_and_text_decide_in_scan_order() {
+        let err = |kind| LiteralValue::Error(ExcelError::new(kind));
+        // Row 6: 1, #N/A, "x" -> the error comes first; row 7: "TRUE", #DIV/0!.
+        let wb = filter_grid()
+            .with_cell_a1("Sheet1", "A6", LiteralValue::Number(1.0))
+            .with_cell_a1("Sheet1", "B6", err(ExcelErrorKind::Na))
+            .with_cell_a1("Sheet1", "C6", LiteralValue::Text("x".into()))
+            .with_cell_a1("Sheet1", "A7", LiteralValue::Text("TRUE".into()))
+            .with_cell_a1("Sheet1", "B7", err(ExcelErrorKind::Div))
+            .with_cell_a1("Sheet1", "C7", LiteralValue::Number(1.0));
+        assert_eq!(
+            error_kind(&eval_formula("=FILTER(A1:C3,A6:C6)", &wb)),
+            Some(ExcelErrorKind::Na)
+        );
+        assert_eq!(
+            error_kind(&eval_formula("=FILTER(A1:C3,A7:C7)", &wb)),
+            Some(ExcelErrorKind::Value)
+        );
+        // An error or text entry decides even when no column is selected yet
+        // and if_empty is supplied.
+        assert_eq!(
+            error_kind(&eval_formula("=FILTER(A1:C3,A7:C7,\"none\")", &wb)),
+            Some(ExcelErrorKind::Value)
+        );
+    }
+
+    #[test]
+    fn filter_mask_reads_temporal_values_by_serial() {
+        use chrono::{NaiveDate, NaiveTime, TimeDelta};
+        let n = LiteralValue::Number;
+        let midnight = LiteralValue::Time(NaiveTime::from_hms_opt(0, 0, 0).unwrap());
+        let noon = LiteralValue::Time(NaiveTime::from_hms_opt(12, 0, 0).unwrap());
+        // Midnight and a zero duration are serial 0 (FALSE); noon, a nonzero
+        // duration and a date are nonzero (TRUE).
+        let wb = filter_grid()
+            .with_cell_a1("Sheet1", "D1", midnight.clone())
+            .with_cell_a1("Sheet1", "D2", LiteralValue::Duration(TimeDelta::zero()))
+            .with_cell_a1("Sheet1", "D3", noon)
+            .with_cell_a1("Sheet1", "E1", LiteralValue::Duration(TimeDelta::hours(1)))
+            .with_cell_a1(
+                "Sheet1",
+                "E2",
+                LiteralValue::Date(NaiveDate::from_ymd_opt(2025, 1, 15).unwrap()),
+            )
+            .with_cell_a1("Sheet1", "E3", midnight.clone())
+            .with_cell_a1("Sheet1", "A6", midnight)
+            .with_cell_a1("Sheet1", "B6", LiteralValue::Duration(TimeDelta::zero()))
+            .with_cell_a1(
+                "Sheet1",
+                "C6",
+                LiteralValue::Duration(TimeDelta::minutes(5)),
+            );
+        // (A one-cell result is a scalar.)
+        assert_eq!(eval_formula("=FILTER(A1:A3,D1:D3)", &wb), n(8.0));
+        assert_eq!(
+            eval_formula("=FILTER(A1:A3,E1:E3)", &wb),
+            LiteralValue::Array(vec![vec![n(5.0)], vec![n(3.0)]])
+        );
+        // Horizontal: only column C's 5-minute duration is nonzero.
+        assert_eq!(
+            eval_formula("=FILTER(A1:C3,A6:C6)", &wb),
+            LiteralValue::Array(vec![vec![n(10.0)], vec![n(-2.0)], vec![n(0.0)]])
+        );
+        let none = filter_grid()
+            .with_cell_a1("Sheet1", "D1", LiteralValue::Duration(TimeDelta::zero()))
+            .with_cell_a1(
+                "Sheet1",
+                "D2",
+                LiteralValue::Time(NaiveTime::from_hms_opt(0, 0, 0).unwrap()),
+            );
+        assert_eq!(
+            error_kind(&eval_formula("=FILTER(A1:A2,D1:D2)", &none)),
+            Some(ExcelErrorKind::Calc)
+        );
+    }
+
+    #[test]
+    fn filter_mask_errors_and_text_decide_in_scan_order() {
+        let n = LiteralValue::Number;
+        // An error in the include mask is the result (it is not read as TRUE).
+        let wb = filter_grid().with_cell_a1(
+            "Sheet1",
+            "C2",
+            LiteralValue::Error(ExcelError::new(ExcelErrorKind::Div)),
+        );
+        assert_eq!(
+            error_kind(&eval_formula("=FILTER(A1:A3,C1:C3>0)", &wb)),
+            Some(ExcelErrorKind::Div)
+        );
+        assert_eq!(
+            error_kind(&eval_formula("=FILTER(A1:A3,C1:C3)", &wb)),
+            Some(ExcelErrorKind::Div)
+        );
+        // Mask text, even "TRUE", is #VALUE! rather than truthy.
+        let wb = filter_grid()
+            .with_cell_a1("Sheet1", "D1", LiteralValue::Number(1.0))
+            .with_cell_a1("Sheet1", "D2", LiteralValue::Text("TRUE".into()))
+            .with_cell_a1(
+                "Sheet1",
+                "D3",
+                LiteralValue::Error(ExcelError::new(ExcelErrorKind::Na)),
+            )
+            .with_cell_a1("Sheet1", "E1", LiteralValue::Number(1.0))
+            .with_cell_a1(
+                "Sheet1",
+                "E2",
+                LiteralValue::Error(ExcelError::new(ExcelErrorKind::Na)),
+            )
+            .with_cell_a1("Sheet1", "E3", LiteralValue::Text("y".into()));
+        // The first error or text entry in scan order decides.
+        assert_eq!(
+            error_kind(&eval_formula("=FILTER(A1:A3,D1:D3)", &wb)),
+            Some(ExcelErrorKind::Value)
+        );
+        assert_eq!(
+            error_kind(&eval_formula("=FILTER(A1:A3,E1:E3)", &wb)),
+            Some(ExcelErrorKind::Na)
+        );
+        // The mask error is a plain value to IFNA / IFERROR.
+        assert_eq!(
+            eval_formula("=IFNA(SUM(FILTER(A1:A3,E1:E3)),99)", &wb),
+            n(99.0)
+        );
+        assert_eq!(
+            eval_formula("=IFERROR(SUM(FILTER(A1:A3,D1:D3)),99)", &wb),
+            n(99.0)
+        );
+        // An error in the data (not the mask) is copied.
+        let wb = filter_grid().with_cell_a1(
+            "Sheet1",
+            "A2",
+            LiteralValue::Error(ExcelError::new(ExcelErrorKind::Na)),
+        );
+        match eval_formula("=FILTER(A1:A3,C1:C3<>0)", &wb) {
+            LiteralValue::Array(rows) => {
+                assert_eq!(rows.len(), 2);
+                assert_eq!(rows[0], vec![n(5.0)]);
+                assert_eq!(error_kind(&rows[1][0]), Some(ExcelErrorKind::Na));
             }
             other => panic!("expected array got {other:?}"),
         }
