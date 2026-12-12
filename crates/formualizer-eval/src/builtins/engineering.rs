@@ -2873,29 +2873,9 @@ fn parse_complex(s: &str) -> Result<(f64, f64, Option<char>), ExcelError> {
 }
 
 fn complex_component_text(value: f64) -> String {
-    let plain = crate::coercion::number_to_text(value);
-    // `number_to_text` already writes 1E+20 and up, and 1E-19 and down, in
-    // scientific notation.
-    if plain.contains('E') || !(0.0 < value && value < 1e-4 || value >= 1e15 && value.is_finite()) {
-        return plain;
-    }
-
-    let (integer, fractional) = plain.split_once('.').unwrap_or((&plain, ""));
-    let (digits, exponent) = if integer == "0" {
-        let significant = fractional.trim_start_matches('0');
-        (
-            significant.to_owned(),
-            significant.len() as i32 - fractional.len() as i32 - 1,
-        )
-    } else {
-        (format!("{integer}{fractional}"), integer.len() as i32 - 1)
-    };
-    let digits = digits.trim_end_matches('0');
-    let Some((first, rest)) = digits.split_at_checked(1) else {
-        return plain;
-    };
-    let separator = if rest.is_empty() { "" } else { "." };
-    format!("{first}{separator}{rest}E{exponent:+03}")
+    // `number_to_text` is Excel's General text (`%.15G`), the same rule the
+    // IM* functions use for each component.
+    crate::coercion::number_to_text(value)
 }
 
 /// Format each component at worksheet precision before assembling the complex text.

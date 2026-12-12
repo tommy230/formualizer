@@ -180,58 +180,57 @@ pub fn to_logical(value: &LiteralValue) -> Result<bool, ExcelError> {
     }
 }
 
-/// A number as Excel writes it into text: rounded to 15 significant digits,
-/// so `0.1+0.2` is `0.3`, not `0.30000000000000004`. Magnitudes from `1E+20`
-/// up and from `1E-19` down are written in scientific notation.
+/// A number as Excel turns it into text (`=A1&""`, `LEN`, `EXACT`, ...):
+/// the General format without a column width, i.e. C's `%.15G`.
+///
+/// - At most 15 significant digits, rounded from the binary value, with
+///   trailing fractional zeros dropped: `0.1+0.2` is `"0.3"` and `1/3` is
+///   `"0.333333333333333"`.
+/// - E notation when the (rounded) decimal exponent is outside `-4..15`,
+///   with a sign and at least two exponent digits: `1E+15`, `1E-05`,
+///   `1.23456789012346E+17`, `1E+100`, while `100000000000000` (1E14) and
+///   `0.0001` stay plain. (A 16-digit card number concatenated in Excel
+///   famously becomes `1.23456789012346E+15`.)
+/// - Excel has no negative zero: `-0` is `"0"`.
 pub(crate) fn number_to_text(n: f64) -> String {
-    if !n.is_finite() {
-        return n.to_string();
-    }
     if n == 0.0 {
         return "0".to_string();
     }
-    if n.abs() < 1e15 && n.fract() == 0.0 {
+    if !n.is_finite() {
+        return n.to_string();
+    }
+    // Whole numbers below 1E15 print exactly: every such value has at most
+    // 15 digits and converts to `i64` without loss.
+    if n.fract() == 0.0 && n.abs() < 1e15 {
         return (n as i64).to_string();
     }
-    let (mut coefficient, mut exponent) =
-        crate::builtins::math::numeric::fifteen_digit_view(n.abs(), true);
-    while coefficient % 10 == 0 {
-        coefficient /= 10;
-        exponent += 1;
-    }
-    let digits = coefficient.to_string();
-    let scientific_exponent = digits.len() as i64 + exponent - 1;
-    // Excel preserves decimal notation through 20 integer digits and down to
-    // 18 leading zeros after the point: 1E+19 and 1E-18 are written out,
-    // 1E+20 and 1E-19 are not.
-    if !(-18..20).contains(&scientific_exponent) {
-        let (leading, trailing) = digits.split_at(1);
-        let sign = if n < 0.0 { "-" } else { "" };
-        let point = if trailing.is_empty() { "" } else { "." };
-        let exponent_sign = if scientific_exponent < 0 { '-' } else { '+' };
-        let magnitude = scientific_exponent.unsigned_abs();
-        return format!("{sign}{leading}{point}{trailing}E{exponent_sign}{magnitude}");
-    }
-    let mut out = String::with_capacity(digits.len() + exponent.unsigned_abs() as usize + 3);
-    if n < 0.0 {
-        out.push('-');
-    }
-    if exponent >= 0 {
-        out.push_str(&digits);
-        out.extend(std::iter::repeat_n('0', exponent as usize));
-    } else {
-        let point = digits.len() as i64 + exponent;
-        if point > 0 {
-            out.push_str(&digits[..point as usize]);
-            out.push('.');
-            out.push_str(&digits[point as usize..]);
+    // Round to 15 significant digits first: the exponent is the rounded one
+    // (9.999999999999999E14 prints as 1E+15).
+    let sci = format!("{n:.14e}");
+    let Some((mantissa, exponent)) = sci.split_once('e') else {
+        return sci;
+    };
+    let Ok(exponent) = exponent.parse::<i32>() else {
+        return sci;
+    };
+    fn trim_fraction(s: &str) -> &str {
+        if s.contains('.') {
+            s.trim_end_matches('0').trim_end_matches('.')
         } else {
-            out.push_str("0.");
-            out.extend(std::iter::repeat_n('0', (-point) as usize));
-            out.push_str(&digits);
+            s
         }
     }
-    out
+    if (-4..15).contains(&exponent) {
+        let decimals = (14 - exponent) as usize;
+        trim_fraction(&format!("{n:.decimals$}")).to_string()
+    } else {
+        let sign = if exponent < 0 { '-' } else { '+' };
+        format!(
+            "{}E{sign}{:02}",
+            trim_fraction(mantissa),
+            exponent.unsigned_abs()
+        )
+    }
 }
 
 /// Invariant textification for comparisons/concatenation.
@@ -239,7 +238,7 @@ pub fn to_text_invariant(value: &LiteralValue) -> String {
     match value {
         LiteralValue::Text(s) => s.clone(),
         LiteralValue::Number(n) => number_to_text(*n),
-        LiteralValue::Int(i) => i.to_string(),
+        LiteralValue::Int(i) => number_to_text(*i as f64),
         LiteralValue::Boolean(b) => if *b { "TRUE" } else { "FALSE" }.into(),
         LiteralValue::Error(e) => e.to_string(),
         LiteralValue::Empty => "".into(),
@@ -293,24 +292,37 @@ mod tests {
     }
 
     #[test]
-    fn number_to_text_writes_small_magnitudes_in_scientific_notation() {
-        // Excel writes 1E-18 in decimal and 1E-19 in scientific notation.
-        assert_eq!(number_to_text(1e-15), "0.000000000000001");
-        assert_eq!(number_to_text(-1e-15), "-0.000000000000001");
-        assert_eq!(number_to_text(1e-18), "0.000000000000000001");
-        assert_eq!(number_to_text(1e-19), "1E-19");
-        assert_eq!(number_to_text(-1e-19), "-1E-19");
-        assert_eq!(number_to_text(1e-20), "1E-20");
-        assert_eq!(number_to_text(1.23456789012345e-19), "1.23456789012345E-19");
-        assert_eq!(number_to_text(1.5e-19), "1.5E-19");
-        assert_eq!(number_to_text(1.0 / 3.0 * 1e-20), "3.33333333333333E-21");
-        assert_eq!(number_to_text(1e-300), "1E-300");
-        assert_eq!(number_to_text(f64::MIN_POSITIVE), "2.2250738585072E-308");
-        // The decision follows the 15-digit rounding.
+    fn number_to_text_is_excel_general() {
+        // C's `%.15G`: E notation outside 1E-4 <= |x| < 1E15.
+        for (n, want) in [
+            (1e14, "100000000000000"),
+            (999_999_999_999_999.0, "999999999999999"),
+            (1e15, "1E+15"),
+            (1.23e15, "1.23E+15"),
+            (9.999_999_999_999_999e14, "1E+15"),
+            (1_234_567_890_123_456.0, "1.23456789012346E+15"),
+            (123_456_789_012_345_678.0, "1.23456789012346E+17"),
+            (1e19, "1E+19"),
+            (-1e20, "-1E+20"),
+            (1e100, "1E+100"),
+            (0.0001, "0.0001"),
+            (1.234_567_890_123_456_7e-4, "0.000123456789012346"),
+            (1e-5, "1E-05"),
+            (-2.5e-7, "-2.5E-07"),
+            (1e-15, "1E-15"),
+            (1e-19, "1E-19"),
+            (1.0 / 3.0 * 1e-20, "3.33333333333333E-21"),
+            (1e-300, "1E-300"),
+            (f64::MIN_POSITIVE, "2.2250738585072E-308"),
+            (5e-324, "4.94065645841247E-324"),
+        ] {
+            assert_eq!(number_to_text(n), want, "{n:e}");
+        }
         assert_eq!(
-            number_to_text(9.999999999999999e-19),
-            "0.000000000000000001"
+            to_text_invariant(&LiteralValue::Int(1_000_000_000_000_000)),
+            "1E+15"
         );
+        assert_eq!(to_text_invariant(&LiteralValue::Int(-42)), "-42");
     }
 
     #[test]

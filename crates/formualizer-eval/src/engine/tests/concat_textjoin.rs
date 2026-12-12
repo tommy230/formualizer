@@ -144,7 +144,13 @@ fn small_numbers_are_written_into_text_in_scientific_notation() {
     let cases = [
         ("=1E-20&\"\"", "1E-20"),
         ("=1E-19&\"\"", "1E-19"),
-        ("=1E-18&\"\"", "0.000000000000000001"),
+        ("=1E-18&\"\"", "1E-18"),
+        ("=1E-5&\"\"", "1E-05"),
+        ("=0.0001&\"\"", "0.0001"),
+        ("=1E15&\"\"", "1E+15"),
+        ("=1E14&\"\"", "100000000000000"),
+        ("=1234567890123456&\"\"", "1.23456789012346E+15"),
+        ("=EXACT(1E15,\"1E+15\")&\"\"", "TRUE"),
         ("=\"x\"&-1E-300", "x-1E-300"),
         ("=CONCAT(1E-20)", "1E-20"),
         ("=CONCATENATE(1E-20,\"|\",1E+20)", "1E-20|1E+20"),
@@ -171,7 +177,7 @@ fn small_numbers_are_written_into_text_in_scientific_notation() {
         engine.get_cell_value("Sheet1", 1, 2),
         Some(LiteralValue::Number(5.0))
     );
-    for (row, expected) in (1..).zip(["1E-20", "0.000000000000000001", "0.5", "1E+20"]) {
+    for (row, expected) in (1..).zip(["1E-20", "1E-18", "0.5", "1E+20"]) {
         assert_text(&engine, row, 4, expected);
     }
 }
