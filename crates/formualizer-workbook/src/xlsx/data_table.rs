@@ -73,7 +73,7 @@ impl DataTable {
         })
     }
 
-    fn text(&self, row: u32, col: u32) -> String {
+    pub(crate) fn text(&self, row: u32, col: u32) -> String {
         let at = |r, c| format!("${}${r}", col_to_a1(c));
         let above = self.rect.first_row - 1;
         let left = self.rect.first_col - 1;

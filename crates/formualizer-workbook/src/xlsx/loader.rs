@@ -1,6 +1,7 @@
 //! Compatible XLSX loading through the shared bounded source reader.
 
 pub(in crate::xlsx) mod cells;
+pub(crate) mod compiler_snapshot;
 mod timing;
 
 #[cfg(test)]
@@ -293,6 +294,9 @@ pub struct NativeXlsxAdapter {
     name_diagnostics: Vec<crate::traits::NameImportDiagnostic>,
     sheet_diagnostics: Vec<crate::traits::SheetImportDiagnostic>,
     has_links: bool,
+    /// Every `<sheet>` in workbook order with whether it is a worksheet
+    /// (`!inert`); [`Self::sheets`] keeps only the worksheets.
+    declared_sheets: Vec<(String, bool)>,
     external: Option<Arc<crate::CachedExternalLinkValues>>,
     admission_error: Option<IoError>,
     debug_load: bool,
@@ -378,6 +382,7 @@ impl NativeXlsxAdapter {
             date_system,
             has_links,
             sheet_diagnostics,
+            declared_sheets,
             budget,
         ) = {
             let bytes = source.bytes(&options)?;
@@ -615,6 +620,10 @@ impl NativeXlsxAdapter {
                 super::ingest::names::NameImportPolicy::COMPATIBLE_REFERENCED,
             );
             let calc_settings = crate::calc_pr::parse_calc_pr(&workbook_xml);
+            let declared_sheets = declared
+                .iter()
+                .map(|sheet| (sheet.name.clone(), !sheet.inert))
+                .collect();
             (
                 sheets,
                 strings,
@@ -625,6 +634,7 @@ impl NativeXlsxAdapter {
                 date_system,
                 has_links,
                 sheet_diagnostics,
+                declared_sheets,
                 archive.take_consumption_budget(),
             )
         };
@@ -645,6 +655,7 @@ impl NativeXlsxAdapter {
             name_diagnostics: Vec::new(),
             sheet_diagnostics,
             has_links,
+            declared_sheets,
             external: None,
             admission_error: None,
             debug_load,
@@ -879,6 +890,34 @@ impl NativeXlsxAdapter {
         emit: Option<&'a mut dyn FnMut(OwnedSpoolFormulaRecord) -> Result<(), IoError>>,
         lower_legacy: bool,
     ) -> Result<ParsedSheet, IoError> {
+        self.scan_sheet_inner(
+            sheet,
+            limits,
+            date_system,
+            retain_reader_values,
+            emit,
+            lower_legacy,
+            false,
+        )
+    }
+
+    /// [`Self::scan_sheet_produced`], optionally also keeping every formula
+    /// cell's cached `<v>` (`capture_formula_caches`, compiler snapshots only).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "private scan core shared by `scan_sheet_produced` and the \
+                  compiler snapshot; each argument is an independent scan input"
+    )]
+    fn scan_sheet_inner<'a>(
+        &'a self,
+        sheet: &'a SheetSource,
+        limits: ScanLimits<'a>,
+        date_system: DateSystem,
+        retain_reader_values: bool,
+        emit: Option<&'a mut dyn FnMut(OwnedSpoolFormulaRecord) -> Result<(), IoError>>,
+        lower_legacy: bool,
+        capture_formula_caches: bool,
+    ) -> Result<ParsedSheet, IoError> {
         let ScanLimits {
             limits,
             text_bytes_before,
@@ -937,6 +976,7 @@ impl NativeXlsxAdapter {
             stream_error: None,
             last_formula_coord: None,
             skipped_values: 0,
+            formula_caches: capture_formula_caches.then(BTreeMap::new),
         };
         let bounds = (0, 0);
         if let Err(error) = cells::scan(&mut xml, &self.options, &mut sink) {
@@ -969,6 +1009,7 @@ impl NativeXlsxAdapter {
             value_error: sink.value_error,
             formula_error: sink.formula_error,
             stream_error: sink.stream_error,
+            formula_caches: sink.formula_caches,
         })
     }
 }
@@ -1094,6 +1135,9 @@ struct ParsedSheet {
     value_error: Option<DeferredReadError>,
     formula_error: Option<DeferredReadError>,
     stream_error: Option<DeferredReadError>,
+    /// Formula cells' cached `<v>` by 1-based coordinate; `None` unless the
+    /// scan was asked for them (compiler snapshots).
+    formula_caches: Option<BTreeMap<(u32, u32), compiler_snapshot::CompilerCellValue>>,
 }
 /// The engine's load limits for one sheet scan, with the cell text the sheets
 /// before it stored in the same load: `limits.max_text_bytes` is a workbook
@@ -1134,6 +1178,8 @@ struct LoadSink<'a> {
     value_error: Option<DeferredReadError>,
     formula_error: Option<DeferredReadError>,
     stream_error: Option<DeferredReadError>,
+    /// See [`ParsedSheet::formula_caches`]; `None` on engine loads.
+    formula_caches: Option<BTreeMap<(u32, u32), compiler_snapshot::CompilerCellValue>>,
 }
 impl LoadSink<'_> {
     fn record_hidden_row(&mut self, row_1based: u32) {
@@ -1148,6 +1194,12 @@ impl LoadSink<'_> {
         formula: Option<OwnedSpoolFormulaRecord>,
     ) -> Result<(), IoError> {
         if let Some(record) = formula {
+            if let Some(caches) = &mut self.formula_caches {
+                caches.insert(
+                    (row, col),
+                    compiler_snapshot::CompilerCellValue::from_cache(&value, self.strings),
+                );
+            }
             if let (Some(seeds), worksheet::events::Value::Number(value)) =
                 (&mut self.iteration_seeds, &value)
                 && value.is_finite()

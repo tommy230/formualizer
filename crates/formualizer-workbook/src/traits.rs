@@ -173,7 +173,7 @@ pub struct DefinedName {
 }
 
 #[cfg_attr(feature = "json", derive(Serialize, Deserialize))]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TableDefinition {
     pub name: String,
     pub range: (u32, u32, u32, u32),
