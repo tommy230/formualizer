@@ -30,6 +30,37 @@ fn weekday_index_from_serial(system: DateSystem, serial: i64) -> i64 {
     }
 }
 
+/// The date the business-day builtins (NETWORKDAYS, WORKDAY and their
+/// `.INTL` forms) use for `serial`: the serial counted from an epoch on which
+/// every serial keeps the weekday Excel gives it.
+///
+/// In the 1900 system that epoch is 1899-12-30, so serial 0 (Excel's
+/// "Saturday, 1900-01-00") lands on a Saturday, serial 1 on a Sunday, and the
+/// phantom serial 60 gets a day of its own (a Wednesday). From serial 61
+/// (1900-03-01) on, the date is the real calendar date. In the 1904 system it
+/// is the real date. `WORKDAY(60,0)` is 60 and `WORKDAY(0,1)` is 2, as in
+/// Excel.
+///
+/// Errors exactly as [`try_serial_to_date_for`] does.
+fn business_date_for_serial(system: DateSystem, serial: f64) -> Result<NaiveDate, ExcelError> {
+    formualizer_common::validate_excel_serial(system, serial)?;
+    business_epoch(system)
+        .checked_add_signed(chrono::TimeDelta::days(serial.trunc() as i64))
+        .ok_or_else(ExcelError::new_num)
+}
+
+/// The serial of a date produced by [`business_date_for_serial`].
+fn serial_for_business_date(system: DateSystem, date: &NaiveDate) -> f64 {
+    (*date - business_epoch(system)).num_days() as f64
+}
+
+fn business_epoch(system: DateSystem) -> NaiveDate {
+    match system {
+        DateSystem::Excel1900 => NaiveDate::from_ymd_opt(1899, 12, 30).unwrap(),
+        DateSystem::Excel1904 => NaiveDate::from_ymd_opt(1904, 1, 1).unwrap(),
+    }
+}
+
 /// ISO 8601 week of a whole-day serial, from Excel's serial-based weekday.
 ///
 /// Shared by `WEEKNUM(serial, 21)` and `ISOWEEKNUM`, which are the same
@@ -619,8 +650,10 @@ fn is_weekend_masked(date: &NaiveDate, mask: &WeekendMask) -> bool {
 
 /// Collect holiday dates from argument(s) starting at `arg_start`.
 /// Handles scalars (including format-annotated date scalars), inline arrays,
-/// and range references. Date text (`'10/27/1999`) is a holiday, as in Excel;
-/// other text, booleans, and empty cells are skipped; errors are propagated.
+/// and range references. In a referenced range, date text (`'10/27/1999`) is
+/// a holiday, as in Excel, and other text, booleans, and empty cells are
+/// skipped; a holiday given as a value is read by [`literal_to_date`]. Errors
+/// are propagated.
 fn collect_holidays(
     args: &[ArgumentHandle],
     arg_start: usize,
@@ -632,8 +665,23 @@ fn collect_holidays(
             continue;
         }
         match arg.value()? {
+            // A text cell (a one-cell reference) is read like a text cell of
+            // a holidays range: date text is a holiday, other text is
+            // skipped. Text given directly is coerced.
+            CalcValue::Scalar(LiteralValue::Text(text))
+            | CalcValue::AnnotatedScalar(LiteralValue::Text(text), _)
+                if arg.has_reference_semantics() =>
+            {
+                holidays.extend(date_text_to_date(&text, system));
+            }
             CalcValue::Scalar(lit) | CalcValue::AnnotatedScalar(lit, _) => {
                 collect_holidays_from_literal(&lit, &mut holidays, system)?;
+            }
+            // An array constant or computed array is read element by element
+            // like a scalar, so its text is coerced (`{45293,"x"}` is
+            // #VALUE!); only the text cells of a referenced range are skipped.
+            array @ CalcValue::Range(_) if !arg.has_reference_semantics() => {
+                collect_holidays_from_literal(&array.into_literal(), &mut holidays, system)?;
             }
             CalcValue::Range(rv) => {
                 let mut first_err: Option<ExcelError> = None;
@@ -661,7 +709,7 @@ fn collect_holidays(
                         let values = col.values();
                         for i in 0..len {
                             if !col.is_null(i)
-                                && let Ok(d) = try_serial_to_date_for(system, values[i])
+                                && let Ok(d) = business_date_for_serial(system, values[i])
                             {
                                 holidays.push(d);
                             }
@@ -712,9 +760,9 @@ fn step_workdays(
 ) -> Result<NaiveDate, ExcelError> {
     let forward = days >= 0;
     let limit = if forward {
-        try_serial_to_date_for(system, formualizer_common::max_excel_serial_for(system))?
+        business_date_for_serial(system, formualizer_common::max_excel_serial_for(system))?
     } else {
-        try_serial_to_date_for(system, 0.0)?
+        business_date_for_serial(system, 0.0)?
     };
     let room = if forward {
         (limit - start).num_days()
@@ -770,9 +818,8 @@ fn collect_holidays_from_literal(
                 }
             }
         }
-        LiteralValue::Error(e) => return Err(e.clone()),
         _ => {
-            if let Some(d) = literal_to_date(lit, system) {
+            if let Some(d) = literal_to_date(lit, system)? {
                 out.push(d);
             }
         }
@@ -780,20 +827,37 @@ fn collect_holidays_from_literal(
     Ok(())
 }
 
-fn literal_to_date(lit: &LiteralValue, system: DateSystem) -> Option<NaiveDate> {
-    match lit {
-        LiteralValue::Number(f) => try_serial_to_date_for(system, *f).ok(),
-        LiteralValue::Int(i) => try_serial_to_date_for(system, *i as f64).ok(),
-        LiteralValue::Date(d) => Some(*d),
-        LiteralValue::DateTime(dt) => Some(dt.date()),
-        LiteralValue::Text(s) => date_text_to_date(s, system),
-        _ => None,
-    }
+/// The holiday a scalar or inline-array literal denotes, as a business date
+/// ([`business_date_for_serial`]): `Ok(None)` for a logical or blank, the
+/// error for an error value, and `#NUM!` for a serial outside the workbook's
+/// date range (`WORKDAY(45292,0,-1)`). Text is read as a text `start_date`
+/// is: numeric or date text is that date (`WORKDAY(d,1,"2024-01-02")`), any
+/// other text is `#VALUE!` (`WORKDAY(d,5,"not-a-date")`), as in Excel.
+fn literal_to_date(
+    lit: &LiteralValue,
+    system: DateSystem,
+) -> Result<Option<NaiveDate>, ExcelError> {
+    let serial = match lit {
+        LiteralValue::Error(e) => return Err(e.clone()),
+        LiteralValue::Text(_) => {
+            crate::coercion::to_serial_lenient(lit, system).map_err(|_| ExcelError::new_value())?
+        }
+        LiteralValue::Number(f) => *f,
+        LiteralValue::Int(i) => *i as f64,
+        LiteralValue::Date(d) => date_to_serial_for(system, d),
+        LiteralValue::DateTime(dt) => date_to_serial_for(system, &dt.date()),
+        _ => return Ok(None),
+    };
+    business_date_for_serial(system, serial)
+        .map(Some)
+        .map_err(|_| ExcelError::new_num())
 }
 
+/// Date text in a holidays range cell, as a business date; other text is
+/// skipped.
 fn date_text_to_date(text: &str, system: DateSystem) -> Option<NaiveDate> {
     let serial = crate::coercion::date_text_serial(system, text)?;
-    try_serial_to_date_for(system, serial).ok()
+    business_date_for_serial(system, serial).ok()
 }
 
 /// Returns the number of weekday business days between two dates, inclusive.
@@ -873,8 +937,8 @@ impl Function for NetworkdaysFn {
         let start_serial = coerce_to_serial(&args[0], system)?;
         let end_serial = coerce_to_serial(&args[1], system)?;
 
-        let start_date = try_serial_to_date_for(system, start_serial)?;
-        let end_date = try_serial_to_date_for(system, end_serial)?;
+        let start_date = business_date_for_serial(system, start_serial)?;
+        let end_date = business_date_for_serial(system, end_serial)?;
 
         let holidays = match collect_holidays_or_scalar_error(args, 2, system)? {
             Ok(h) => h,
@@ -981,7 +1045,7 @@ impl Function for WorkdayFn {
         let start_serial = coerce_to_serial(&args[0], system)?;
         let days = coerce_to_int(&args[1])?;
 
-        let start_date = try_serial_to_date_for(system, start_serial)?;
+        let start_date = business_date_for_serial(system, start_serial)?;
 
         let holidays = match collect_holidays_or_scalar_error(args, 2, system)? {
             Ok(h) => h,
@@ -992,9 +1056,9 @@ impl Function for WorkdayFn {
             !is_weekend(current) && holidays.binary_search(current).is_err()
         })?;
 
-        Ok(CalcValue::Scalar(LiteralValue::Number(date_to_serial_for(
-            system, &current,
-        ))))
+        Ok(CalcValue::Scalar(LiteralValue::Number(
+            serial_for_business_date(system, &current),
+        )))
     }
 }
 
@@ -1086,8 +1150,8 @@ impl Function for NetworkdaysIntlFn {
         let start_serial = coerce_to_serial(&args[0], system)?;
         let end_serial = coerce_to_serial(&args[1], system)?;
 
-        let start_date = try_serial_to_date_for(system, start_serial)?;
-        let end_date = try_serial_to_date_for(system, end_serial)?;
+        let start_date = business_date_for_serial(system, start_serial)?;
+        let end_date = business_date_for_serial(system, end_serial)?;
 
         let mask = if args.len() > 2 {
             match parse_weekend_mask(&args[2]) {
@@ -1221,7 +1285,7 @@ impl Function for WorkdayIntlFn {
         let start_serial = coerce_to_serial(&args[0], system)?;
         let days = coerce_to_int(&args[1])?;
 
-        let start_date = try_serial_to_date_for(system, start_serial)?;
+        let start_date = business_date_for_serial(system, start_serial)?;
 
         let mask = if args.len() > 2 {
             match parse_weekend_mask(&args[2]) {
@@ -1246,9 +1310,9 @@ impl Function for WorkdayIntlFn {
             !is_weekend_masked(current, &mask) && holidays.binary_search(current).is_err()
         })?;
 
-        Ok(CalcValue::Scalar(LiteralValue::Number(date_to_serial_for(
-            system, &current,
-        ))))
+        Ok(CalcValue::Scalar(LiteralValue::Number(
+            serial_for_business_date(system, &current),
+        )))
     }
 }
 

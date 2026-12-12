@@ -300,3 +300,60 @@ fn phantom_offsets_preserve_serial_limits() {
         }
     }
 }
+
+/// The business-day builtins give every serial the weekday Excel shows for
+/// it: serial 0 is a Saturday, serial 1 a Sunday and the phantom serial 60 a
+/// Wednesday of its own.
+#[test]
+fn business_days_give_the_phantom_leap_day_its_own_weekday() {
+    assert_numbers(&[
+        (Excel1900, "=WORKDAY(60,0)", 60.0),
+        (Excel1900, "=WORKDAY(60,-1)", 59.0),
+        (Excel1900, "=WORKDAY(59,1)", 60.0),
+        (Excel1900, "=WORKDAY(60,1)", 61.0),
+        (Excel1900, "=WORKDAY(0,1)", 2.0),
+        (Excel1900, "=WORKDAY(60.5,0)", 60.0),
+        (Excel1900, "=WORKDAY(59,1,60)", 61.0),
+        (Excel1900, "=WORKDAY.INTL(60,1,11)", 61.0),
+        (Excel1900, "=NETWORKDAYS(59,61)", 3.0),
+        (Excel1900, "=NETWORKDAYS(59,61,60)", 2.0),
+        (Excel1900, "=NETWORKDAYS.INTL(1,7,1)", 5.0),
+        (Excel1900, "=WORKDAY(45292,5)", 45299.0),
+        (Excel1904, "=WORKDAY(0,1)", 3.0),
+        (Excel1904, "=WORKDAY(60,-1)", 59.0),
+    ]);
+}
+
+/// A holiday given directly is read as a date argument is: date or numeric
+/// text is that date, other text is #VALUE!, and a serial outside the date
+/// system is #NUM!, as in Excel.
+#[test]
+fn direct_holidays_must_be_dates() {
+    assert_numbers(&[
+        (Excel1900, "=WORKDAY(45292,5,\"2024-01-02\")", 45300.0),
+        (Excel1900, "=WORKDAY(45292,5,{45293,45294})", 45301.0),
+        (Excel1900, "=WORKDAY(45292,5,TRUE)", 45299.0),
+    ]);
+    for (formula, kind) in [
+        (
+            "=WORKDAY(\"2024-01-01\",5,\"not-a-date\")",
+            ExcelErrorKind::Value,
+        ),
+        (
+            "=WORKDAY(45292,5,{45293,\"not-a-date\"})",
+            ExcelErrorKind::Value,
+        ),
+        ("=NETWORKDAYS(45292,45299,\"abc\")", ExcelErrorKind::Value),
+        ("=WORKDAY.INTL(45292,5,1,\"abc\")", ExcelErrorKind::Value),
+        ("=WORKDAY(45292,0,-1)", ExcelErrorKind::Num),
+        (
+            "=NETWORKDAYS.INTL(45292,45299,1,3000000)",
+            ExcelErrorKind::Num,
+        ),
+    ] {
+        match eval(Excel1900, formula) {
+            LiteralValue::Error(e) => assert_eq!(e.kind, kind, "{formula}"),
+            other => panic!("{formula}: expected {kind:?}, got {other:?}"),
+        }
+    }
+}
