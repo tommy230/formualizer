@@ -422,6 +422,11 @@ impl NativeXlsxAdapter {
                 .iter()
                 .map(|array| ((array.row, array.col), array))
                 .collect();
+            let unanchored: HashMap<(u32, u32), &super::UnanchoredArray> = parsed
+                .unanchored_arrays
+                .iter()
+                .map(|array| (array.cell, array))
+                .collect();
             let mut data_table_cells: BTreeMap<(u32, u32), (CompilerFormulaKind, String)> =
                 BTreeMap::new();
             for table in &parsed.data_tables {
@@ -480,7 +485,18 @@ impl NativeXlsxAdapter {
                             CompilerFormulaKind::LegacyCseArray { ref_rect }
                         }
                     }
-                    None => CompilerFormulaKind::Normal,
+                    // An array record no fence owns (its `ref` is not anchored at
+                    // the cell) keeps its array kind and declared extent, so a
+                    // consumer cannot mistake it for an ordinary formula.
+                    None => match unanchored.get(&pos) {
+                        Some(array) if array.dynamic => CompilerFormulaKind::DynamicArray {
+                            ref_rect: array.declared,
+                        },
+                        Some(array) => CompilerFormulaKind::LegacyCseArray {
+                            ref_rect: array.declared,
+                        },
+                        None => CompilerFormulaKind::Normal,
+                    },
                 };
                 cells.insert(
                     pos,

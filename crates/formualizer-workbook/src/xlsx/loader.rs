@@ -957,6 +957,7 @@ impl NativeXlsxAdapter {
             dynamic: self.dynamic.as_ref(),
             lowerer: lower_legacy.then(crate::legacy_formula::Lowerer::default),
             arrays: Vec::new(),
+            unanchored_arrays: Vec::new(),
             data_tables: Vec::new(),
             data_table_children: Default::default(),
             data_table_members: 0,
@@ -999,6 +1000,7 @@ impl NativeXlsxAdapter {
             values,
             records: sink.records,
             arrays: sink.arrays,
+            unanchored_arrays: sink.unanchored_arrays,
             data_tables: sink.data_tables,
             data_table_members: sink.data_table_members,
             hidden_rows: sink.hidden_rows,
@@ -1121,8 +1123,20 @@ impl DeferredReadError {
     }
 }
 
+/// A `t="array"` formula record no array fence owns; see `unanchored_arrays`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct UnanchoredArray {
+    pub(super) cell: (u32, u32),
+    pub(super) declared: Option<(u32, u32, u32, u32)>,
+    pub(super) dynamic: bool,
+}
 struct ParsedSheet {
     arrays: Vec<crate::legacy_formula::arrays::ArrayFormula>,
+    /// `t="array"` formulas whose `ref` is not a fence anchored at their own
+    /// cell, so no [`ArrayFormula`](crate::legacy_formula::arrays::ArrayFormula)
+    /// owns them: 1-based cell, the declared `ref` when it parses, and whether
+    /// dynamic-array metadata marked them.
+    unanchored_arrays: Vec<UnanchoredArray>,
     data_tables: Vec<super::data_table::DataTable>,
     data_table_members: u64,
     hidden_rows: Vec<u32>,
@@ -1160,6 +1174,11 @@ impl ParsedSheet {
 struct LoadSink<'a> {
     lowerer: Option<crate::legacy_formula::Lowerer>,
     arrays: Vec<crate::legacy_formula::arrays::ArrayFormula>,
+    /// `t="array"` formulas whose `ref` is not a fence anchored at their own
+    /// cell, so no [`ArrayFormula`](crate::legacy_formula::arrays::ArrayFormula)
+    /// owns them: 1-based cell, the declared `ref` when it parses, and whether
+    /// dynamic-array metadata marked them.
+    unanchored_arrays: Vec<UnanchoredArray>,
     data_tables: Vec<super::data_table::DataTable>,
     data_table_children: worksheet::scanner::generated::GeneratedChildren,
     data_table_members: u64,
