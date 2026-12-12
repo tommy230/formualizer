@@ -26,12 +26,16 @@ The Formualizer engine in this repository at 0.17.1 plus unreleased changes comp
 ## Remarks
  - Defaults: `sort_index=1`, `sort_order=1` (ascending), `by_col=FALSE`.
  - `sort_index` is 1-based in the active sort axis.
- - `sort_order &lt; 0` sorts descending; otherwise ascending.
+ - Supplied `sort_index` and `sort_order` coerce like numbers (`"-1"` is descending); non-numeric
+   text returns `#VALUE!` and an error argument is returned.
+ - Values order numbers &lt; text &lt; logicals; errors and then blanks stay last in either
+   direction.
  - Empty input returns an empty spill.
 
 ## Error cases
 
- - Invalid sort indexes return `#VALUE!`.
+ - `sort_order` is 1 (ascending) or -1 (descending); any other value, including `1.5`, returns `#VALUE!`.
+ - A `sort_index` below 1 or past the sorted axis returns `#VALUE!`; a fraction truncates.
 
 ## Examples
 
