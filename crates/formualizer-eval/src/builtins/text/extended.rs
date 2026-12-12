@@ -110,7 +110,7 @@ pub struct UnicharFn;
 ///
 /// # Remarks
 /// - Input is truncated to an integer code point.
-/// - Code point `0`, surrogate range, and values above `0x10FFFF` return `#VALUE!`.
+/// - Code point `0` and values above `0x10FFFF` return `#VALUE!`; surrogate code points (`0xD800..=0xDFFF`) return `#N/A`.
 /// - Errors are propagated unchanged.
 /// - Non-numeric inputs are coerced with numeric coercion rules.
 ///
@@ -135,7 +135,7 @@ pub struct UnicharFn;
 ///   - CODE
 /// faq:
 ///   - q: "Which code points are invalid?"
-///     a: "0, surrogate values, and anything above 0x10FFFF return #VALUE!."
+///     a: "0 and anything above 0x10FFFF return #VALUE!; surrogate code points return #N/A."
 /// ```
 /// [formualizer-docgen:schema:start]
 /// Name: UNICHAR
@@ -171,8 +171,12 @@ impl Function for UnicharFn {
 
         let code = n.trunc() as u32;
 
-        // Valid Unicode range (excluding surrogates)
-        if code == 0 || (0xD800..=0xDFFF).contains(&code) || code > 0x10FFFF {
+        // Excel: "If Unicode numbers are partial surrogates and data types are
+        // not valid, UNICHAR returns the #N/A error value."
+        if (0xD800..=0xDFFF).contains(&code) {
+            return Ok(CalcValue::Scalar(LiteralValue::Error(ExcelError::new_na())));
+        }
+        if code == 0 || code > 0x10FFFF {
             return Ok(CalcValue::Scalar(LiteralValue::Error(
                 ExcelError::new_value(),
             )));
@@ -348,6 +352,14 @@ fn eval_text_delimiter<'a, 'b, F: Function + ?Sized>(
     }
 
     let from_end = instance < 0;
+    // An instance beyond the text's length can never match: Excel reports
+    // that as #VALUE!, not as "not found" (#N/A / if_not_found).
+    if !delimiters.is_empty()
+        && !text.is_empty()
+        && instance.unsigned_abs() > text.chars().count() as u64
+    {
+        return Err(ExcelError::new_value());
+    }
     let nth = usize::try_from(instance.unsigned_abs() - 1).unwrap_or(usize::MAX);
     let edge = (match_end == 1.0).then_some({
         if from_end {
@@ -359,6 +371,30 @@ fn eval_text_delimiter<'a, 'b, F: Function + ?Sized>(
     let position = if delimiters.is_empty() {
         let start = if from_end { text.len() } else { 0 };
         (nth == 0).then_some((start, start))
+    } else if from_end
+        && delimiters.len() == 1
+        && (match_mode == 0.0 || (text.is_ascii() && delimiters[0].is_ascii()))
+    {
+        // A negative instance counts matches scanned from the end, so
+        // overlapping candidates resolve towards the end:
+        // `TEXTAFTER("aaa","aa",-1)` is "" (the match at 1), not "a".
+        // Folding ASCII keeps byte offsets, so case-insensitive ASCII
+        // matching scans the same way.
+        let (hay, needle) = if match_mode == 1.0 {
+            (
+                std::borrow::Cow::Owned(text.to_ascii_lowercase()),
+                std::borrow::Cow::Owned(delimiters[0].to_ascii_lowercase()),
+            )
+        } else {
+            (
+                std::borrow::Cow::Borrowed(text.as_str()),
+                std::borrow::Cow::Borrowed(delimiters[0].as_str()),
+            )
+        };
+        hay.rmatch_indices(needle.as_ref())
+            .map(|(start, matched)| (start, start + matched.len()))
+            .chain(edge)
+            .nth(nth)
     } else {
         let mut poll = super::super::utils::WorkPoll::new(ctx.cancellation_token());
         if match_mode == 1.0 {

@@ -262,7 +262,8 @@ fn text_coverage_established_controls() {
         (r#"=TEXT(1.5,"[h]:mm")"#, "36:00"),
         (r#"=TEXT("12.3","0.00")"#, "12.30"),
         (r#"=TEXT("4/19/2001","yyyy")"#, "2001"),
-        (r#"=TEXT(TRUE,"0")"#, "1"),
+        // Number formats do not apply to logicals.
+        (r#"=TEXT(TRUE,"0")"#, "TRUE"),
         (r#"=TEXT(Z1,"0")"#, "0"),
         (r#"=TEXT("abc","00")"#, "abc"),
         (r#"=TEXT(5,"")"#, ""),

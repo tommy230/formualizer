@@ -392,23 +392,24 @@ fn to_text<'a, 'b>(arg: &ArgumentHandle<'a, 'b>) -> Result<String, ExcelError> {
         other => value_text(&other),
     })
 }
+/// A count/position argument (MID/REPLACE counts, SUBSTITUTE instance):
+/// numbers truncate toward zero, numeric text coerces like any number
+/// argument (`"2.5"` -> 2) and other text is `#VALUE!` (parsing it as an
+/// integer turned `"x"` into 0).
 fn number_like<'a, 'b>(arg: &ArgumentHandle<'a, 'b>) -> Result<i64, ExcelError> {
-    let v = scalar_like_value(arg)?;
-    Ok(match v {
-        LiteralValue::Int(i) => i,
-        LiteralValue::Number(f) => f as i64,
-        LiteralValue::Text(t) => t.parse::<i64>().unwrap_or(0),
-        LiteralValue::Boolean(b) => {
-            if b {
-                1
+    match scalar_like_value(arg)? {
+        LiteralValue::Error(e) => Err(e),
+        other => {
+            let n = crate::builtins::utils::coerce_num(&other)?;
+            if n.is_nan() {
+                Err(ExcelError::new_value())
             } else {
-                0
+                // `as` saturates, so huge counts stay huge (and are bounded
+                // by each caller) instead of wrapping.
+                Ok(n.trunc() as i64)
             }
         }
-        LiteralValue::Empty => 0,
-        LiteralValue::Error(e) => return Err(e),
-        other => other.to_string().parse::<i64>().unwrap_or(0),
-    })
+    }
 }
 
 pub fn register_builtins() {
