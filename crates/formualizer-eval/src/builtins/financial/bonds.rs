@@ -2,7 +2,6 @@
 
 use crate::args::ArgSchema;
 use crate::builtins::datetime::excel_day::{ExcelDay, days_in_year};
-use crate::coercion::to_serial_strict;
 use crate::function::Function;
 use crate::traits::{ArgumentHandle, CalcValue, FunctionContext};
 use formualizer_common::{ExcelError, LiteralValue};
@@ -14,10 +13,10 @@ use formualizer_macros::func_caps;
 /// loaded from XLSX holds genuine `Date` cells there. The previous local
 /// copy of the value -> number policy had no date arm, so `PRICE(A1,B1,...)`
 /// over date cells returned `#VALUE!` (see #328). Delegates to the central
-/// [`crate::coercion::to_serial_strict`].
+/// [`crate::coercion::to_number_arg`].
 fn coerce_num(arg: &ArgumentHandle) -> Result<f64, ExcelError> {
     let v = arg.value()?.into_literal();
-    to_serial_strict(&v, arg.date_system())
+    crate::coercion::to_number_arg(&v, arg.date_system())
 }
 
 /// Day count basis calculation

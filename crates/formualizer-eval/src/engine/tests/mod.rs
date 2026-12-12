@@ -136,6 +136,7 @@ mod date_math_parity;
 mod date_text_arithmetic;
 mod date_text_functions;
 mod edate_eomonth_engine;
+mod text_argument_coercion;
 
 mod hardening_503;
 

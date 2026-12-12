@@ -43,6 +43,23 @@ pub(crate) fn scalar_like_value(arg: &ArgumentHandle<'_, '_>) -> Result<LiteralV
     })
 }
 
+/// The `cumulative` flag of a distribution function. Excel converts the
+/// text `"TRUE"` / `"FALSE"` (any case) to the logical it names, as for any
+/// logical argument: `NORM.DIST(1,0,1,"true")` is the CDF. Anything else
+/// coerces as a number (nonzero is TRUE).
+pub(crate) fn cumulative_flag(arg: &ArgumentHandle<'_, '_>) -> Result<bool, ExcelError> {
+    let v = scalar_like_value(arg)?;
+    if let LiteralValue::Text(t) = &v {
+        if t.eq_ignore_ascii_case("TRUE") {
+            return Ok(true);
+        }
+        if t.eq_ignore_ascii_case("FALSE") {
+            return Ok(false);
+        }
+    }
+    Ok(coerce_num(&v)? != 0.0)
+}
+
 /// Collect numeric inputs applying Excel statistical semantics:
 /// - Range references: include only numeric cells; skip text, logical, blank. Errors propagate.
 /// - Direct scalar arguments: attempt numeric coercion (so TRUE/FALSE, numeric text are included if
@@ -3172,8 +3189,8 @@ pub struct NormSDistFn;
 /// Min args: 2
 /// Max args: 2
 /// Variadic: false
-/// Signature: NORM.S.DIST(arg1: number@scalar, arg2: number@scalar)
-/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}
+/// Signature: NORM.S.DIST(arg1: number@scalar, arg2: any@scalar)
+/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for NormSDistFn {
@@ -3186,12 +3203,8 @@ impl Function for NormSDistFn {
     }
     fn arg_schema(&self) -> &'static [ArgSchema] {
         use std::sync::LazyLock;
-        static SCHEMA: LazyLock<Vec<ArgSchema>> = LazyLock::new(|| {
-            vec![
-                ArgSchema::number_lenient_scalar(),
-                ArgSchema::number_lenient_scalar(),
-            ]
-        });
+        static SCHEMA: LazyLock<Vec<ArgSchema>> =
+            LazyLock::new(|| vec![ArgSchema::number_lenient_scalar(), ArgSchema::any()]);
         &SCHEMA[..]
     }
     fn eval<'a, 'b, 'c>(
@@ -3200,7 +3213,7 @@ impl Function for NormSDistFn {
         _ctx: &dyn FunctionContext<'b>,
     ) -> Result<crate::traits::CalcValue<'b>, ExcelError> {
         let z = coerce_num(&scalar_like_value(&args[0])?)?;
-        let cumulative = coerce_num(&scalar_like_value(&args[1])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[1])?;
 
         let result = if cumulative {
             std_norm_cdf(z)
@@ -3336,8 +3349,8 @@ pub struct NormDistFn;
 /// Min args: 4
 /// Max args: 4
 /// Variadic: false
-/// Signature: NORM.DIST(arg1: number@scalar, arg2: number@scalar, arg3: number@scalar, arg4: number@scalar)
-/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg4{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}
+/// Signature: NORM.DIST(arg1: number@scalar, arg2: number@scalar, arg3: number@scalar, arg4: any@scalar)
+/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg4{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for NormDistFn {
@@ -3358,7 +3371,7 @@ impl Function for NormDistFn {
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
-                ArgSchema::number_lenient_scalar(),
+                ArgSchema::any(),
             ]
         });
         &SCHEMA[..]
@@ -3371,7 +3384,7 @@ impl Function for NormDistFn {
         let x = coerce_num(&scalar_like_value(&args[0])?)?;
         let mean = coerce_num(&scalar_like_value(&args[1])?)?;
         let std_dev = coerce_num(&scalar_like_value(&args[2])?)?;
-        let cumulative = coerce_num(&scalar_like_value(&args[3])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[3])?;
 
         if std_dev <= 0.0 {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
@@ -3503,8 +3516,8 @@ pub struct LognormDistFn;
 /// Min args: 4
 /// Max args: 4
 /// Variadic: false
-/// Signature: LOGNORM.DIST(arg1: number@scalar, arg2: number@scalar, arg3: number@scalar, arg4: number@scalar)
-/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg4{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}
+/// Signature: LOGNORM.DIST(arg1: number@scalar, arg2: number@scalar, arg3: number@scalar, arg4: any@scalar)
+/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg4{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for LognormDistFn {
@@ -3522,7 +3535,7 @@ impl Function for LognormDistFn {
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
-                ArgSchema::number_lenient_scalar(),
+                ArgSchema::any(),
             ]
         });
         &SCHEMA[..]
@@ -3535,7 +3548,7 @@ impl Function for LognormDistFn {
         let x = coerce_num(&scalar_like_value(&args[0])?)?;
         let mean = coerce_num(&scalar_like_value(&args[1])?)?;
         let std_dev = coerce_num(&scalar_like_value(&args[2])?)?;
-        let cumulative = coerce_num(&scalar_like_value(&args[3])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[3])?;
 
         if x <= 0.0 || std_dev <= 0.0 {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
@@ -4145,8 +4158,8 @@ pub struct TDistFn;
 /// Min args: 3
 /// Max args: 3
 /// Variadic: false
-/// Signature: T.DIST(arg1: number@scalar, arg2: number@scalar, arg3: number@scalar)
-/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}
+/// Signature: T.DIST(arg1: number@scalar, arg2: number@scalar, arg3: any@scalar)
+/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for TDistFn {
@@ -4163,7 +4176,7 @@ impl Function for TDistFn {
             vec![
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
-                ArgSchema::number_lenient_scalar(),
+                ArgSchema::any(),
             ]
         });
         &SCHEMA[..]
@@ -4175,7 +4188,7 @@ impl Function for TDistFn {
     ) -> Result<crate::traits::CalcValue<'b>, ExcelError> {
         let x = coerce_num(&scalar_like_value(&args[0])?)?;
         let df = coerce_num(&scalar_like_value(&args[1])?)?;
-        let cumulative = coerce_num(&scalar_like_value(&args[2])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[2])?;
 
         if df < 1.0 {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
@@ -4303,8 +4316,8 @@ pub struct ChisqDistFn;
 /// Min args: 3
 /// Max args: 3
 /// Variadic: false
-/// Signature: CHISQ.DIST(arg1: number@scalar, arg2: number@scalar, arg3: number@scalar)
-/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}
+/// Signature: CHISQ.DIST(arg1: number@scalar, arg2: number@scalar, arg3: any@scalar)
+/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for ChisqDistFn {
@@ -4321,7 +4334,7 @@ impl Function for ChisqDistFn {
             vec![
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
-                ArgSchema::number_lenient_scalar(),
+                ArgSchema::any(),
             ]
         });
         &SCHEMA[..]
@@ -4333,7 +4346,7 @@ impl Function for ChisqDistFn {
     ) -> Result<crate::traits::CalcValue<'b>, ExcelError> {
         let x = coerce_num(&scalar_like_value(&args[0])?)?;
         let df = coerce_num(&scalar_like_value(&args[1])?)?;
-        let cumulative = coerce_num(&scalar_like_value(&args[2])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[2])?;
 
         if df < 1.0 || x < 0.0 {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
@@ -4461,8 +4474,8 @@ pub struct FDistFn;
 /// Min args: 4
 /// Max args: 4
 /// Variadic: false
-/// Signature: F.DIST(arg1: number@scalar, arg2: number@scalar, arg3: number@scalar, arg4: number@scalar)
-/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg4{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}
+/// Signature: F.DIST(arg1: number@scalar, arg2: number@scalar, arg3: number@scalar, arg4: any@scalar)
+/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg4{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for FDistFn {
@@ -4480,7 +4493,7 @@ impl Function for FDistFn {
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
-                ArgSchema::number_lenient_scalar(),
+                ArgSchema::any(),
             ]
         });
         &SCHEMA[..]
@@ -4493,7 +4506,7 @@ impl Function for FDistFn {
         let x = coerce_num(&scalar_like_value(&args[0])?)?;
         let d1 = coerce_num(&scalar_like_value(&args[1])?)?;
         let d2 = coerce_num(&scalar_like_value(&args[2])?)?;
-        let cumulative = coerce_num(&scalar_like_value(&args[3])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[3])?;
 
         if d1 < 1.0 || d2 < 1.0 || x < 0.0 {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
@@ -4769,8 +4782,8 @@ pub struct BinomDistFn;
 /// Min args: 4
 /// Max args: 4
 /// Variadic: false
-/// Signature: BINOM.DIST(arg1: number@scalar, arg2: number@scalar, arg3: number@scalar, arg4: number@scalar)
-/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg4{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}
+/// Signature: BINOM.DIST(arg1: number@scalar, arg2: number@scalar, arg3: number@scalar, arg4: any@scalar)
+/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg4{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for BinomDistFn {
@@ -4791,7 +4804,7 @@ impl Function for BinomDistFn {
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
-                ArgSchema::number_lenient_scalar(),
+                ArgSchema::any(),
             ]
         });
         &SCHEMA[..]
@@ -4804,7 +4817,7 @@ impl Function for BinomDistFn {
         let k_raw = coerce_num(&scalar_like_value(&args[0])?)?;
         let n_raw = coerce_num(&scalar_like_value(&args[1])?)?;
         let p = coerce_num(&scalar_like_value(&args[2])?)?;
-        let cumulative = coerce_num(&scalar_like_value(&args[3])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[3])?;
 
         if !k_raw.is_finite()
             || !n_raw.is_finite()
@@ -4885,8 +4898,8 @@ pub struct PoissonDistFn;
 /// Min args: 3
 /// Max args: 3
 /// Variadic: false
-/// Signature: POISSON.DIST(arg1: number@scalar, arg2: number@scalar, arg3: number@scalar)
-/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}
+/// Signature: POISSON.DIST(arg1: number@scalar, arg2: number@scalar, arg3: any@scalar)
+/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for PoissonDistFn {
@@ -4906,7 +4919,7 @@ impl Function for PoissonDistFn {
             vec![
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
-                ArgSchema::number_lenient_scalar(),
+                ArgSchema::any(),
             ]
         });
         &SCHEMA[..]
@@ -4918,7 +4931,7 @@ impl Function for PoissonDistFn {
     ) -> Result<crate::traits::CalcValue<'b>, ExcelError> {
         let k_raw = coerce_num(&scalar_like_value(&args[0])?)?;
         let lambda = coerce_num(&scalar_like_value(&args[1])?)?;
-        let cumulative = coerce_num(&scalar_like_value(&args[2])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[2])?;
 
         if !k_raw.is_finite()
             || !lambda.is_finite()
@@ -4981,8 +4994,8 @@ pub struct ExponDistFn;
 /// Min args: 3
 /// Max args: 3
 /// Variadic: false
-/// Signature: EXPON.DIST(arg1: number@scalar, arg2: number@scalar, arg3: number@scalar)
-/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}
+/// Signature: EXPON.DIST(arg1: number@scalar, arg2: number@scalar, arg3: any@scalar)
+/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for ExponDistFn {
@@ -5002,7 +5015,7 @@ impl Function for ExponDistFn {
             vec![
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
-                ArgSchema::number_lenient_scalar(),
+                ArgSchema::any(),
             ]
         });
         &SCHEMA[..]
@@ -5014,7 +5027,7 @@ impl Function for ExponDistFn {
     ) -> Result<crate::traits::CalcValue<'b>, ExcelError> {
         let x = coerce_num(&scalar_like_value(&args[0])?)?;
         let lambda = coerce_num(&scalar_like_value(&args[1])?)?;
-        let cumulative = coerce_num(&scalar_like_value(&args[2])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[2])?;
 
         if x < 0.0 || lambda <= 0.0 {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
@@ -5068,8 +5081,8 @@ pub struct GammaDistFn;
 /// Min args: 4
 /// Max args: 4
 /// Variadic: false
-/// Signature: GAMMA.DIST(arg1: number@scalar, arg2: number@scalar, arg3: number@scalar, arg4: number@scalar)
-/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg4{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}
+/// Signature: GAMMA.DIST(arg1: number@scalar, arg2: number@scalar, arg3: number@scalar, arg4: any@scalar)
+/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg4{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for GammaDistFn {
@@ -5090,7 +5103,7 @@ impl Function for GammaDistFn {
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
-                ArgSchema::number_lenient_scalar(),
+                ArgSchema::any(),
             ]
         });
         &SCHEMA[..]
@@ -5103,7 +5116,7 @@ impl Function for GammaDistFn {
         let x = coerce_num(&scalar_like_value(&args[0])?)?;
         let alpha = coerce_num(&scalar_like_value(&args[1])?)?; // shape
         let beta = coerce_num(&scalar_like_value(&args[2])?)?; // scale
-        let cumulative = coerce_num(&scalar_like_value(&args[3])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[3])?;
 
         if !x.is_finite()
             || !alpha.is_finite()
@@ -5172,8 +5185,8 @@ pub struct WeibullDistFn;
 /// Min args: 4
 /// Max args: 4
 /// Variadic: false
-/// Signature: WEIBULL.DIST(arg1: number@scalar, arg2: number@scalar, arg3: number@scalar, arg4: number@scalar)
-/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg4{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}
+/// Signature: WEIBULL.DIST(arg1: number@scalar, arg2: number@scalar, arg3: number@scalar, arg4: any@scalar)
+/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg4{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for WeibullDistFn {
@@ -5194,7 +5207,7 @@ impl Function for WeibullDistFn {
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
-                ArgSchema::number_lenient_scalar(),
+                ArgSchema::any(),
             ]
         });
         &SCHEMA[..]
@@ -5207,7 +5220,7 @@ impl Function for WeibullDistFn {
         let x = coerce_num(&scalar_like_value(&args[0])?)?;
         let alpha = coerce_num(&scalar_like_value(&args[1])?)?; // shape
         let beta = coerce_num(&scalar_like_value(&args[2])?)?; // scale
-        let cumulative = coerce_num(&scalar_like_value(&args[3])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[3])?;
 
         if x < 0.0 || alpha <= 0.0 || beta <= 0.0 {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
@@ -5292,8 +5305,8 @@ pub struct BetaDistFn;
 /// Min args: 4
 /// Max args: variadic
 /// Variadic: true
-/// Signature: BETA.DIST(arg1: number@scalar, arg2: number@scalar, arg3: number@scalar, arg4: number@scalar, arg5: number@scalar, arg6...: number@scalar)
-/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg4{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg5{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg6{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}
+/// Signature: BETA.DIST(arg1: number@scalar, arg2: number@scalar, arg3: number@scalar, arg4: any@scalar, arg5: number@scalar, arg6...: number@scalar)
+/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg4{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}; arg5{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg6{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for BetaDistFn {
@@ -5314,7 +5327,7 @@ impl Function for BetaDistFn {
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
-                ArgSchema::number_lenient_scalar(),
+                ArgSchema::any(),
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
             ]
@@ -5329,7 +5342,7 @@ impl Function for BetaDistFn {
         let x = coerce_num(&scalar_like_value(&args[0])?)?;
         let alpha = coerce_num(&scalar_like_value(&args[1])?)?;
         let beta_param = coerce_num(&scalar_like_value(&args[2])?)?;
-        let cumulative = coerce_num(&scalar_like_value(&args[3])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[3])?;
 
         // Optional bounds A and B (default 0 and 1)
         let a = if args.len() > 4 {
@@ -5431,8 +5444,8 @@ pub struct NegbinomDistFn;
 /// Min args: 4
 /// Max args: 4
 /// Variadic: false
-/// Signature: NEGBINOM.DIST(arg1: number@scalar, arg2: number@scalar, arg3: number@scalar, arg4: number@scalar)
-/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg4{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}
+/// Signature: NEGBINOM.DIST(arg1: number@scalar, arg2: number@scalar, arg3: number@scalar, arg4: any@scalar)
+/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg4{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for NegbinomDistFn {
@@ -5450,7 +5463,7 @@ impl Function for NegbinomDistFn {
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
-                ArgSchema::number_lenient_scalar(),
+                ArgSchema::any(),
             ]
         });
         &SCHEMA[..]
@@ -5463,7 +5476,7 @@ impl Function for NegbinomDistFn {
         let nf_raw = coerce_num(&scalar_like_value(&args[0])?)?; // number of failures
         let ns_raw = coerce_num(&scalar_like_value(&args[1])?)?; // number of successes
         let prob_s = coerce_num(&scalar_like_value(&args[2])?)?; // probability of success
-        let cumulative = coerce_num(&scalar_like_value(&args[3])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[3])?;
 
         if !nf_raw.is_finite()
             || !ns_raw.is_finite()
@@ -5536,8 +5549,8 @@ pub struct HypgeomDistFn;
 /// Min args: 5
 /// Max args: 5
 /// Variadic: false
-/// Signature: HYPGEOM.DIST(arg1: number@scalar, arg2: number@scalar, arg3: number@scalar, arg4: number@scalar, arg5: number@scalar)
-/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg4{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg5{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}
+/// Signature: HYPGEOM.DIST(arg1: number@scalar, arg2: number@scalar, arg3: number@scalar, arg4: number@scalar, arg5: any@scalar)
+/// Arg schema: arg1{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg2{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg3{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg4{kinds=number,required=true,shape=scalar,by_ref=false,coercion=NumberLenientText,max=None,repeating=None,default=false}; arg5{kinds=any,required=true,shape=scalar,by_ref=false,coercion=None,max=None,repeating=None,default=false}
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for HypgeomDistFn {
@@ -5556,7 +5569,7 @@ impl Function for HypgeomDistFn {
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
                 ArgSchema::number_lenient_scalar(),
-                ArgSchema::number_lenient_scalar(),
+                ArgSchema::any(),
             ]
         });
         &SCHEMA[..]
@@ -5570,7 +5583,7 @@ impl Function for HypgeomDistFn {
         let number_sample_raw = coerce_num(&scalar_like_value(&args[1])?)?; // sample size
         let population_s_raw = coerce_num(&scalar_like_value(&args[2])?)?; // successes in population
         let number_pop_raw = coerce_num(&scalar_like_value(&args[3])?)?; // population size
-        let cumulative = coerce_num(&scalar_like_value(&args[4])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[4])?;
 
         if !sample_s_raw.is_finite()
             || !number_sample_raw.is_finite()

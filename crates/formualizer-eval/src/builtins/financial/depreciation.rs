@@ -1,7 +1,6 @@
 //! Depreciation functions: SLN, SYD, DB, DDB
 
 use crate::args::ArgSchema;
-use crate::coercion::to_serial_strict;
 use crate::function::Function;
 use crate::traits::{ArgumentHandle, CalcValue, FunctionContext};
 use formualizer_common::{ExcelError, LiteralValue};
@@ -12,7 +11,7 @@ use formualizer_macros::func_caps;
 /// cell resolves to its serial instead of `#VALUE!`.
 fn coerce_num(arg: &ArgumentHandle) -> Result<f64, ExcelError> {
     let v = arg.value()?.into_literal();
-    to_serial_strict(&v, arg.date_system())
+    crate::coercion::to_number_arg(&v, arg.date_system())
 }
 
 /// Returns straight-line depreciation for a single period.
