@@ -10,9 +10,10 @@
 //! an axis it has more than one cell on, the element is `#N/A`.
 //!
 //! Only functions declaring [`FnCaps::ELEMENTWISE`] are lifted, and only their
-//! scalar-shaped, by-value parameters. Legacy implicit intersection is not
-//! affected: the workbook loader writes it as an explicit `@`, which yields a
-//! single value before the function sees it.
+//! scalar-shaped, by-value parameters (`EDATE` and `EOMONTH` also refuse to
+//! lift a range reference, see `refuses_range_reference`). Legacy implicit
+//! intersection is not affected: the workbook loader writes it as an explicit
+//! `@`, which yields a single value before the function sees it.
 
 use crate::args::{ArgSchema, ShapeKind};
 use crate::engine::range_view::{TailPos, build_tailed_range_view};
@@ -231,6 +232,14 @@ fn tailed_active_dims(
     Some((active_rows, active_cols))
 }
 
+/// Builtins that lift over an array value but keep `#VALUE!` for a multi-cell
+/// range *reference* in a scalar slot, as Excel's Analysis ToolPak date
+/// functions do: `EOMONTH(A1:A3,0)` is `#VALUE!`, while `EOMONTH(A1:A3+0,0)`
+/// and `EOMONTH(DATE(y,m,1),0)` over arrays return one date per element.
+fn refuses_range_reference<F: Function + ?Sized>(function: &F) -> bool {
+    function.namespace().is_empty() && matches!(function.name(), "EDATE" | "EOMONTH")
+}
+
 fn liftable(schema: &[ArgSchema], idx: usize) -> bool {
     spec_for(schema, idx).is_some_and(|spec| {
         matches!(spec.shape, ShapeKind::Scalar)
@@ -279,6 +288,15 @@ pub(crate) fn lift_scalar_arguments<'a, 'b, F: Function + ?Sized>(
             // Validation reports the first error without evaluating later
             // arguments; an error before any array leaves the call unlifted.
             Ok(CalcValue::Scalar(LiteralValue::Error(_))) | Err(_) if !any => return None,
+            // EDATE / EOMONTH keep their scalar coercion (`#VALUE!`) for a
+            // live range reference; computed arrays still lift.
+            Ok(value)
+                if multi_cell(&value)
+                    && refuses_range_reference(function)
+                    && arg.has_reference_semantics() =>
+            {
+                return None;
+            }
             Ok(value) if multi_cell(&value) => {
                 any = true;
                 operands.push(Some(match value {

@@ -1108,7 +1108,8 @@
       }
     ],
     "caps": [
-      "PURE"
+      "PURE",
+      "ELEMENTWISE"
     ],
     "category": "datetime",
     "implementationSource": "crates/formualizer-eval/src/builtins/datetime/edate_eomonth.rs",
@@ -1120,7 +1121,7 @@
     "shortSummary": "Returns the serial date offset by a whole number of months from a start date.",
     "signature": "=EDATE(start_date, months)",
     "typeName": "EdateFn",
-    "uniqueShare": 0.45161290322580644,
+    "uniqueShare": 0.5062240663900415,
     "variadic": false
   },
   "datetime/eomonth": {
@@ -1156,7 +1157,8 @@
       }
     ],
     "caps": [
-      "PURE"
+      "PURE",
+      "ELEMENTWISE"
     ],
     "category": "datetime",
     "implementationSource": "crates/formualizer-eval/src/builtins/datetime/edate_eomonth.rs",
@@ -1168,7 +1170,7 @@
     "shortSummary": "Returns the serial for the last day of the month at a month offset from a start date.",
     "signature": "=EOMONTH(start_date, months)",
     "typeName": "EomonthFn",
-    "uniqueShare": 0.43601895734597157,
+    "uniqueShare": 0.49361702127659574,
     "variadic": false
   },
   "datetime/hour": {

@@ -25,6 +25,8 @@ The Formualizer engine in this repository at 0.17.1 plus unreleased changes comp
  - `months` is truncated to an integer before calculation.
  - If the target month has fewer days, the day is clamped to that month's last valid day.
  - Serials are interpreted and emitted with the workbook's date system (Excel 1900 or Excel 1904).
+ - An array argument (`EDATE(A1:A3+0,1)`) returns one date per element; a multi-cell range
+   reference (`EDATE(A1:A3,1)`) returns `#VALUE!`, as in Excel.
 
 ## Error cases
 
