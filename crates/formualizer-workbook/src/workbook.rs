@@ -685,9 +685,9 @@ impl formualizer_eval::function::Function for WorkbookCustomFunction {
         }));
 
         match callback_result {
-            Ok(Ok(value)) => Ok(formualizer_eval::traits::CalcValue::Scalar(
-                unwrap_scalar_array(value),
-            )),
+            Ok(Ok(value)) => Ok(formualizer_eval::traits::CalcValue::Scalar(custom_result(
+                value,
+            ))),
             Ok(Err(err)) => Err(err),
             Err(payload) => {
                 _ctx.report_unavailable_operation(
@@ -702,6 +702,28 @@ impl formualizer_eval::function::Function for WorkbookCustomFunction {
             }
         }
     }
+}
+
+/// A custom function's return value as a cell value: a 1x1 array is its
+/// scalar ([`unwrap_scalar_array`]), and a non-finite number (NaN or an
+/// infinity, alone or inside an array) is `#NUM!`, since a cell never holds one
+/// (Excel turns an add-in's non-finite double into `#NUM!`, and every builtin
+/// result is checked the same way).
+fn custom_result(value: LiteralValue) -> LiteralValue {
+    fn finite(value: LiteralValue) -> LiteralValue {
+        match value {
+            LiteralValue::Number(n) if !n.is_finite() => {
+                LiteralValue::Error(ExcelError::new(ExcelErrorKind::Num))
+            }
+            LiteralValue::Array(rows) => LiteralValue::Array(
+                rows.into_iter()
+                    .map(|row| row.into_iter().map(finite).collect())
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
+    finite(unwrap_scalar_array(value))
 }
 
 // Excel treats single-cell references and 1x1 ranges as scalars. Unwrap
@@ -796,9 +818,9 @@ impl formualizer_eval::function::Function for WorkbookWasmFunction {
         }));
 
         match runtime_result {
-            Ok(Ok(value)) => Ok(formualizer_eval::traits::CalcValue::Scalar(
-                unwrap_scalar_array(value),
-            )),
+            Ok(Ok(value)) => Ok(formualizer_eval::traits::CalcValue::Scalar(custom_result(
+                value,
+            ))),
             Ok(Err(err)) => Err(err),
             Err(payload) => {
                 _ctx.report_unavailable_operation(

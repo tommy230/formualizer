@@ -445,3 +445,48 @@ fn logged_edit_cannot_infer_builtin_geometry_from_the_global_registry() {
         matches!(error, formualizer_workbook::IoError::Engine(e) if e.kind == ExcelErrorKind::Circ)
     );
 }
+
+#[test]
+fn non_finite_results_are_num_errors() {
+    let mut wb = workbook();
+    wb.register_custom_function(
+        "NOT_A_NUMBER",
+        CustomFnOptions::default(),
+        Arc::new(
+            |_args: &[LiteralValue]| -> Result<LiteralValue, ExcelError> {
+                Ok(LiteralValue::Number(f64::NAN))
+            },
+        ),
+    )
+    .unwrap();
+    wb.register_custom_function(
+        "NON_FINITE_GRID",
+        CustomFnOptions::default(),
+        Arc::new(
+            |_args: &[LiteralValue]| -> Result<LiteralValue, ExcelError> {
+                Ok(LiteralValue::Array(vec![
+                    vec![LiteralValue::Number(f64::NAN), LiteralValue::Number(3.0)],
+                    vec![
+                        LiteralValue::Number(f64::INFINITY),
+                        LiteralValue::Number(f64::NEG_INFINITY),
+                    ],
+                ]))
+            },
+        ),
+    )
+    .unwrap();
+    wb.set_formula("Sheet1", 1, 1, "=NOT_A_NUMBER()").unwrap();
+    wb.set_formula("Sheet1", 1, 3, "=NON_FINITE_GRID()")
+        .unwrap();
+    wb.evaluate_all().unwrap();
+
+    let is_num_error = |value: Option<LiteralValue>| matches!(value, Some(LiteralValue::Error(e)) if e.kind == ExcelErrorKind::Num);
+    assert!(is_num_error(wb.get_value("Sheet1", 1, 1)));
+    assert!(is_num_error(wb.get_value("Sheet1", 1, 3)));
+    assert_eq!(
+        wb.get_value("Sheet1", 1, 4),
+        Some(LiteralValue::Number(3.0))
+    );
+    assert!(is_num_error(wb.get_value("Sheet1", 2, 3)));
+    assert!(is_num_error(wb.get_value("Sheet1", 2, 4)));
+}
