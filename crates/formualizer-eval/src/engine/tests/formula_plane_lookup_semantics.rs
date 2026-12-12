@@ -2125,7 +2125,7 @@ fn parallel_lookup_family_builds_its_index_once() {
 }
 
 #[test]
-fn issue_414_approx_and_exact_cache_invalidation_and_unsorted_guard() {
+fn issue_414_approx_and_exact_cache_invalidation_and_unsorted_bisection() {
     let mut engine = engine_with_config(EvalConfig::default());
     // Rows 1..=80 ascending numeric keys 10, 20, ..., 800; col E = row index.
     for row in 1..=80u32 {
@@ -2196,17 +2196,27 @@ fn issue_414_approx_and_exact_cache_invalidation_and_unsorted_guard() {
         Some(LiteralValue::Error(e)) if e.kind == ExcelErrorKind::Na
     ));
 
-    // Edit breaks ascending order: D40 = 99999. Approximate queries must immediately return #N/A
-    // (#283/#399 guard), while exact VLOOKUP for 100 still finds row 10!
+    // Edit breaks ascending order: D40 = 99999. Excel never checks the sort
+    // order: its bisection probes D40 first, finds it above every needle and
+    // searches rows 1..=39, so needles past D39 = 390 land on row 39. The
+    // cached projection must see the edit, and exact VLOOKUP for 100 still
+    // finds row 10.
     number(&mut engine, "Sheet1", 40, 4, 99_999.0);
     engine.evaluate_all().unwrap();
     for row in 1..=10u32 {
-        assert!(
-            matches!(engine.get_cell_value("Sheet1", row, 1), Some(LiteralValue::Error(e)) if e.kind == ExcelErrorKind::Na),
+        let expected = match row {
+            1 => 4.0,
+            8..=10 => 39.0,
+            _ => (row * 5) as f64,
+        };
+        assert_eq!(
+            engine.get_cell_value("Sheet1", row, 1),
+            Some(LiteralValue::Number(expected)),
             "unsorted VLOOKUP row {row}"
         );
-        assert!(
-            matches!(engine.get_cell_value("Sheet1", row, 2), Some(LiteralValue::Error(e)) if e.kind == ExcelErrorKind::Na),
+        assert_eq!(
+            engine.get_cell_value("Sheet1", row, 2),
+            Some(LiteralValue::Number(expected)),
             "unsorted MATCH row {row}"
         );
     }
@@ -2410,14 +2420,13 @@ fn issue_414_approx_parity_cached_vs_uncached_asc_desc_mixed_blanks_text_errors(
     assert_eq!(uncached[7], Some(LiteralValue::Number(4.0)));
     // MATCH(300, desc, -1) exact duplicate run rows 2,3,4 -> returns FIRST (row 2)
     assert_eq!(uncached[12], Some(LiteralValue::Number(2.0)));
-    // MATCH(100, desc, 1) wrong direction -> #N/A
+    // MATCH(100, desc, 1) wrong direction: every probe is above 100 -> #N/A
     assert!(
         matches!(uncached[16], Some(LiteralValue::Error(ref e)) if e.kind == ExcelErrorKind::Na)
     );
-    // MATCH(100, asc, -1) wrong direction -> #N/A
-    assert!(
-        matches!(uncached[17], Some(LiteralValue::Error(ref e)) if e.kind == ExcelErrorKind::Na)
-    );
+    // MATCH(100, asc, -1) wrong direction: Excel never checks the order, and
+    // every probe above 100 moves the -1 bisection right, to the last key.
+    assert_eq!(uncached[17], Some(LiteralValue::Number(84.0)));
     // Error cell at row 40 (value would be 200) is skipped: VLOOKUP(200) matches row 39 (195)
     assert_eq!(uncached[30], Some(LiteralValue::Number(39.0)));
     assert_eq!(uncached[31], Some(LiteralValue::Number(41.0)));
@@ -2530,19 +2539,24 @@ fn issue_414_mixed_numeric_text_approx_cache_matches_uncached_across_calls() {
         }
     }
 
-    // Verify expected semantics for key cases:
+    // Verify expected semantics for key cases. A text needle compares with
+    // text cells as text, never numerically ("10" < "1a" < "2" < "5" < "z"),
+    // and Excel's bisection never checks the order:
     // "1a" on ["2","3","4","10","z",...] -> "10" is at 1-based position 4.
     assert_eq!(cached[0][0], Some(LiteralValue::Number(4.0)));
-    // "5" on ["2","3","4","10","z",...] -> "4" is at 1-based position 3.
-    assert_eq!(cached[1][0], Some(LiteralValue::Number(3.0)));
+    // "5" on ["2","3","4","10","z",...]: the probes "z", ..., "10", "z" leave
+    // position 4 ("10", below "5").
+    assert_eq!(cached[1][0], Some(LiteralValue::Number(4.0)));
     // "10" on ["2","3","4","10","z",...] -> "10" is at 1-based position 4.
     assert_eq!(cached[2][0], Some(LiteralValue::Number(4.0)));
     // "1a" on ["z", ..., "z", "10", "4", "3", "2"] -> "2" is at 1-based position 68.
     assert_eq!(cached[3][0], Some(LiteralValue::Number(68.0)));
-    // "5" on ["z", ..., "z", "10", "4", "3", "2"] -> "10" is at 1-based position 65.
-    assert_eq!(cached[4][0], Some(LiteralValue::Number(65.0)));
-    // "1a" on ["z", ..., "z", "20", "10", "2", "0"] -> "2" is at 1-based position 67.
-    assert_eq!(cached[5][0], Some(LiteralValue::Number(67.0)));
+    // "5" on ["z", ..., "z", "10", "4", "3", "2"] -> the last "z" (64): every
+    // text after it is below "5".
+    assert_eq!(cached[4][0], Some(LiteralValue::Number(64.0)));
+    // "1a" on ["z", ..., "z", "20", "10", "2", "0"]: the probe "10" (below
+    // "1a") moves left, the probe "20" (above) right: "20" at position 65.
+    assert_eq!(cached[5][0], Some(LiteralValue::Number(65.0)));
 }
 
 #[test]
@@ -2572,4 +2586,111 @@ fn issue_414_deleted_volatile_vertex_restores_has_volatile_in_range_and_caching(
     let report = engine.last_lookup_index_cache_report();
     assert_eq!(report.builds, 1, "{report:?}");
     assert_eq!(report.skipped_volatile, 0, "{report:?}");
+}
+
+/// Excel's approximate search never checks the sort order and only compares
+/// values of the lookup value's type: these are the answers of Excel's
+/// bisection on unsorted / mixed data, cached and uncached alike.
+#[test]
+fn approximate_lookups_run_excel_bisection_on_unsorted_mixed_data() {
+    let run = |max_bytes: usize| -> Vec<Option<LiteralValue>> {
+        let mut engine = engine_with_config(EvalConfig {
+            lookup_index_cache_max_bytes: max_bytes,
+            ..EvalConfig::default()
+        });
+        // T!A1:H1: a key row mixing numbers and text, unsorted; rows 2..3
+        // below it hold their column number and its tenfold.
+        let keys = [
+            LiteralValue::Number(1.0),
+            LiteralValue::Text("item1".into()),
+            LiteralValue::Number(-5.65),
+            LiteralValue::Text("B".into()),
+            LiteralValue::Number(45031.0),
+            LiteralValue::Number(-1000.0),
+            LiteralValue::Number(4.0),
+            LiteralValue::Number(3.5),
+        ];
+        for (c, key) in keys.into_iter().enumerate() {
+            let col = c as u32 + 1;
+            value(&mut engine, "T", 1, col, key);
+            number(&mut engine, "T", 2, col, col as f64);
+        }
+        // H3 stays blank: a matched blank is 0 in the formula cell.
+        for col in 1..=7u32 {
+            number(&mut engine, "T", 3, col, col as f64 * 10.0);
+        }
+        // T!J1:J50 = 1..50 ascending; T!K1:K50 a value column with text, an
+        // error, a blank and a logical among ascending numbers; T!L1:L50
+        // names, unsorted as text.
+        for row in 1..=50u32 {
+            number(&mut engine, "T", row, 10, row as f64);
+            match row {
+                11 => text(&mut engine, "T", row, 11, "txt"),
+                12 => value(
+                    &mut engine,
+                    "T",
+                    row,
+                    11,
+                    LiteralValue::Error(ExcelError::new(ExcelErrorKind::Div)),
+                ),
+                13 => {}
+                14 => value(&mut engine, "T", row, 11, LiteralValue::Boolean(true)),
+                _ => number(&mut engine, "T", row, 11, row as f64 * 1.25 - 6.9),
+            }
+            let name = match row {
+                5 => "a*b".to_string(),
+                6 => "a?c".to_string(),
+                7 => "~x".to_string(),
+                8 => "Apple".to_string(),
+                9 => "apple pie".to_string(),
+                10 => "item3".to_string(),
+                _ => format!("item{row}"),
+            };
+            text(&mut engine, "T", row, 12, &name);
+            number(&mut engine, "T", row, 13, row as f64 * 100.0);
+        }
+        let formulas = [
+            // numeric keys [1,-5.65,45031,-1000,4,3.5]: probes 45031, 1, -5.65
+            "=HLOOKUP(4,T!A1:H3,2)",
+            "=HLOOKUP(4,T!A1:H3,2,TRUE)",
+            "=HLOOKUP(3.6,T!A1:H3,3,TRUE)",
+            "=HLOOKUP(1E9,T!A1:H3,3,TRUE)",
+            "=MATCH(4,T!A1:H1,1)",
+            // -1 over ascending data: every probe is above 7.5, so the
+            // bisection walks right to the last key
+            "=MATCH(7.5,T!J1:J50,-1)",
+            // the logical TRUE is of another type: skipped, not "unsorted"
+            "=MATCH(3.5,T!K1:K50,1)",
+            "=VLOOKUP(3.5,T!K1:M50,3)",
+            // text keys, unsorted: probes item25, item12, a?c, apple pie, item3
+            "=VLOOKUP(\"item\",T!L1:M50,2,TRUE)",
+            "=MATCH(\"item\",T!L1:L50,1)",
+        ];
+        for (i, f) in formulas.iter().enumerate() {
+            formula(&mut engine, "Out", i as u32 + 1, 1, f);
+        }
+        engine.evaluate_all().unwrap();
+        (1..=formulas.len() as u32)
+            .map(|r| engine.get_cell_value("Out", r, 1))
+            .collect()
+    };
+    let n = |v: f64| Some(LiteralValue::Number(v));
+    let expected = vec![
+        n(3.0),
+        n(3.0),
+        n(30.0),
+        n(0.0),
+        n(3.0),
+        n(50.0),
+        n(8.0),
+        n(800.0),
+        n(900.0),
+        n(9.0),
+    ];
+    assert_eq!(run(0), expected, "uncached");
+    assert_eq!(
+        run(EvalConfig::default().lookup_index_cache_max_bytes),
+        expected,
+        "cached"
+    );
 }

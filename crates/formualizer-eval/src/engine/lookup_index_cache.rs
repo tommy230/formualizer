@@ -8,8 +8,8 @@ use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use crate::builtins::lookup::lookup_utils::{
-    binary_search_f64_slice, binary_search_text_slice, cmp_f64_lookup, cmp_for_lookup,
-    fold_text_boxed, is_searchable_for_approximate, try_parse_f64_fast, value_to_f64_lenient,
+    ApproxClass, ApproxNeedle, approximate_match_values, cmp_for_lookup, excel_approximate_bisect,
+    fold_text_boxed,
 };
 use crate::engine::{DateSystem, range_view::RangeView};
 
@@ -370,228 +370,6 @@ impl CacheBudget {
     }
 }
 
-/// Cached sortedness verdict and compact numeric projection for approximate lookups
-/// (`VLOOKUP`/`HLOOKUP` with `range_lookup=TRUE`, `MATCH` with `match_type` 1/-1).
-struct ApproxNumericProjection {
-    values: Box<[f64]>,
-    /// Original indices into the lookup axis, or `None` when every cell was comparable (1:1).
-    positions: Option<Box<[usize]>>,
-    sorted_asc: bool,
-    sorted_desc: bool,
-    bytes: usize,
-}
-
-impl ApproxNumericProjection {
-    fn build(cell_values: &[LiteralValue], date_system: DateSystem) -> Self {
-        let mut values = Vec::with_capacity(cell_values.len());
-        let mut positions: Option<Vec<usize>> = None;
-        let mut sorted_asc = true;
-        let mut sorted_desc = true;
-        let mut prev: Option<f64> = None;
-
-        for (idx, cell) in cell_values.iter().enumerate() {
-            let num = if matches!(cell, LiteralValue::Empty) {
-                None
-            } else {
-                value_to_f64_lenient(cell, date_system)
-            };
-            if let Some(v) = num {
-                if let Some(p) = prev {
-                    let c = cmp_f64_lookup(p, v);
-                    if c > 0 {
-                        sorted_asc = false;
-                    }
-                    if c < 0 {
-                        sorted_desc = false;
-                    }
-                }
-                prev = Some(v);
-                if let Some(pos) = positions.as_mut() {
-                    pos.push(idx);
-                }
-                values.push(v);
-            } else if positions.is_none() {
-                let mut pos = Vec::with_capacity(cell_values.len().saturating_sub(1));
-                pos.extend(0..idx);
-                positions = Some(pos);
-            }
-        }
-
-        let values = values.into_boxed_slice();
-        let positions = positions.map(Vec::into_boxed_slice);
-        let bytes = values
-            .len()
-            .saturating_mul(std::mem::size_of::<f64>())
-            .saturating_add(
-                positions
-                    .as_ref()
-                    .map_or(0, |p| p.len().saturating_mul(std::mem::size_of::<usize>())),
-            );
-        Self {
-            values,
-            positions,
-            sorted_asc,
-            sorted_desc,
-            bytes,
-        }
-    }
-
-    #[inline]
-    fn original_position(&self, index: usize) -> usize {
-        match &self.positions {
-            Some(pos) => pos[index],
-            None => index,
-        }
-    }
-
-    #[inline]
-    fn search(&self, needle: f64, mode: i32) -> Option<usize> {
-        let is_sorted = match mode {
-            1 => self.sorted_asc,
-            -1 => self.sorted_desc,
-            _ => return None,
-        };
-        if !is_sorted {
-            return None;
-        }
-        binary_search_f64_slice(&self.values, needle, mode).map(|i| self.original_position(i))
-    }
-}
-
-/// Cached sortedness verdict and pre-lowercased text projection for approximate lookups
-/// with non-numeric text needles.
-struct ApproxTextProjection {
-    folded: Box<[Box<str>]>,
-    /// Original indices into the lookup axis, or `None` when every cell was text (1:1).
-    positions: Option<Box<[usize]>>,
-    sorted_asc: bool,
-    sorted_desc: bool,
-    lex_sorted_asc: bool,
-    lex_sorted_desc: bool,
-    bytes: usize,
-}
-
-impl ApproxTextProjection {
-    fn build(cell_values: &[LiteralValue]) -> Self {
-        let mut folded: Vec<Box<str>> = Vec::new();
-        let mut positions: Option<Vec<usize>> = None;
-        let mut sorted_asc = true;
-        let mut sorted_desc = true;
-        let mut lex_sorted_asc = true;
-        let mut lex_sorted_desc = true;
-        let mut prev_num: Option<f64> = None;
-        let mut text_bytes = 0usize;
-
-        for (idx, cell) in cell_values.iter().enumerate() {
-            if let LiteralValue::Text(s) = cell {
-                let curr_folded = fold_text_boxed(s);
-                text_bytes = text_bytes.saturating_add(curr_folded.len());
-                let curr_num = try_parse_f64_fast(s);
-                if let Some(prev_folded) = folded.last() {
-                    let lex_ord = prev_folded.as_ref().cmp(curr_folded.as_ref());
-                    if lex_ord == std::cmp::Ordering::Greater {
-                        lex_sorted_asc = false;
-                    }
-                    if lex_ord == std::cmp::Ordering::Less {
-                        lex_sorted_desc = false;
-                    }
-                    let c = match (prev_num, curr_num) {
-                        (Some(x), Some(y)) => cmp_f64_lookup(x, y),
-                        _ => match lex_ord {
-                            std::cmp::Ordering::Less => -1,
-                            std::cmp::Ordering::Equal => 0,
-                            std::cmp::Ordering::Greater => 1,
-                        },
-                    };
-                    if c > 0 {
-                        sorted_asc = false;
-                    }
-                    if c < 0 {
-                        sorted_desc = false;
-                    }
-                }
-                prev_num = curr_num;
-                if let Some(pos) = positions.as_mut() {
-                    pos.push(idx);
-                }
-                folded.push(curr_folded);
-            } else if positions.is_none() {
-                let mut pos = Vec::with_capacity(cell_values.len().saturating_sub(1));
-                pos.extend(0..idx);
-                positions = Some(pos);
-            }
-        }
-
-        let folded = folded.into_boxed_slice();
-        let positions = positions.map(Vec::into_boxed_slice);
-        let bytes = folded
-            .len()
-            .saturating_mul(std::mem::size_of::<Box<str>>())
-            .saturating_add(text_bytes)
-            .saturating_add(
-                positions
-                    .as_ref()
-                    .map_or(0, |p| p.len().saturating_mul(std::mem::size_of::<usize>())),
-            );
-        Self {
-            folded,
-            positions,
-            sorted_asc,
-            sorted_desc,
-            lex_sorted_asc,
-            lex_sorted_desc,
-            bytes,
-        }
-    }
-
-    #[inline]
-    fn original_position(&self, index: usize) -> usize {
-        match &self.positions {
-            Some(pos) => pos[index],
-            None => index,
-        }
-    }
-
-    #[inline]
-    fn search(&self, needle_str: &str, mode: i32) -> Option<usize> {
-        let (is_sorted, is_lex_sorted) = match mode {
-            1 => (self.sorted_asc, self.lex_sorted_asc),
-            -1 => (self.sorted_desc, self.lex_sorted_desc),
-            _ => return None,
-        };
-        if !is_sorted {
-            return None;
-        }
-        let needle_folded = fold_text_boxed(needle_str);
-        if is_lex_sorted {
-            return binary_search_text_slice(&self.folded, &needle_folded, mode)
-                .map(|i| self.original_position(i));
-        }
-        // Mixed numeric-text + non-numeric-text ranges can satisfy numeric
-        // sortedness (`"2" < "10"`) while breaking lexicographic order
-        // (`"10" < "1a" < "2"`). Match `approximate_search_in_view` linearly.
-        let needle_ref = needle_folded.as_ref();
-        if mode == 1 {
-            self.folded
-                .iter()
-                .enumerate()
-                .rev()
-                .find(|(_, item)| item.as_ref() <= needle_ref)
-                .map(|(i, _)| self.original_position(i))
-        } else {
-            let mut best: Option<usize> = None;
-            for (i, item) in self.folded.iter().enumerate() {
-                match item.as_ref().cmp(needle_ref) {
-                    std::cmp::Ordering::Equal => return Some(self.original_position(i)),
-                    std::cmp::Ordering::Greater => best = Some(self.original_position(i)),
-                    std::cmp::Ordering::Less => {}
-                }
-            }
-            best
-        }
-    }
-}
-
 pub struct LookupIndex {
     pub(crate) len: usize,
     date_system: DateSystem,
@@ -599,8 +377,7 @@ pub struct LookupIndex {
     pub(crate) cell_values: Box<[LiteralValue]>,
     budget: Option<Arc<CacheBudget>>,
     exact: OnceLock<Option<ExactLookupTable>>,
-    approx_numeric: OnceLock<Option<ApproxNumericProjection>>,
-    approx_text: OnceLock<Option<ApproxTextProjection>>,
+    approx_positions: [OnceLock<Option<Box<[usize]>>>; ApproxClass::COUNT],
 }
 
 #[cfg(test)]
@@ -670,8 +447,7 @@ impl LookupIndex {
             cell_values: cell_values.into_boxed_slice(),
             budget: None,
             exact: OnceLock::new(),
-            approx_numeric: OnceLock::new(),
-            approx_text: OnceLock::new(),
+            approx_positions: Default::default(),
         }))
     }
 
@@ -756,171 +532,36 @@ impl LookupIndex {
         self.cell_values.iter().rposition(|v| matcher.matches(v))
     }
 
-    /// Cached O(log N) approximate lookup (with O(1) amortized #283/#399 sortedness
-    /// validation) sharing one projection per comparability class across all calls.
+    /// Excel's approximate search (`MATCH` ±1, `VLOOKUP`/`HLOOKUP` TRUE) in
+    /// O(log N) per call, sharing one cached projection of the cells of each
+    /// value class across all calls. The sort order is never checked (see
+    /// `lookup_utils::excel_approximate_bisect`).
     pub(crate) fn find_approximate(&self, needle: &LiteralValue, mode: i32) -> Option<usize> {
         if (mode != 1 && mode != -1) || self.cell_values.is_empty() {
             return None;
         }
-        match needle {
-            LiteralValue::Number(_)
-            | LiteralValue::Int(_)
-            | LiteralValue::Boolean(_)
-            | LiteralValue::Empty
-            | LiteralValue::Date(_)
-            | LiteralValue::DateTime(_)
-            | LiteralValue::Time(_) => {
-                let nn = value_to_f64_lenient(needle, self.date_system)?;
-                let proj_opt = self
-                    .approx_numeric
-                    .get_or_init(|| {
-                        let proj =
-                            ApproxNumericProjection::build(&self.cell_values, self.date_system);
-                        if self.try_charge_derived(proj.bytes) {
-                            Some(proj)
-                        } else {
-                            None
-                        }
-                    })
-                    .as_ref();
-                if let Some(proj) = proj_opt {
-                    proj.search(nn, mode)
-                } else {
-                    // Tight-budget fallback: single-pass over cell_values without caching.
-                    let mut prev: Option<f64> = None;
-                    let mut best: Option<usize> = None;
-                    let mut found_exact_desc = false;
-                    for (idx, cell) in self.cell_values.iter().enumerate() {
-                        if matches!(cell, LiteralValue::Empty) {
-                            continue;
-                        }
-                        let Some(val) = value_to_f64_lenient(cell, self.date_system) else {
-                            continue;
-                        };
-                        if let Some(p) = prev {
-                            let c = cmp_f64_lookup(p, val);
-                            if (mode == 1 && c > 0) || (mode == -1 && c < 0) {
-                                return None;
-                            }
-                        }
-                        prev = Some(val);
-                        if mode == 1 {
-                            if cmp_f64_lookup(val, nn) <= 0 {
-                                best = Some(idx);
-                            }
-                        } else if !found_exact_desc {
-                            let c = cmp_f64_lookup(val, nn);
-                            if c == 0 {
-                                best = Some(idx);
-                                found_exact_desc = true;
-                            } else if c > 0 {
-                                best = Some(idx);
-                            }
-                        }
-                    }
-                    best
-                }
-            }
-            LiteralValue::Text(s) => {
-                if try_parse_f64_fast(s).is_none() {
-                    let proj_opt = self
-                        .approx_text
-                        .get_or_init(|| {
-                            let proj = ApproxTextProjection::build(&self.cell_values);
-                            if self.try_charge_derived(proj.bytes) {
-                                Some(proj)
-                            } else {
-                                None
-                            }
-                        })
-                        .as_ref();
-                    if let Some(proj) = proj_opt {
-                        proj.search(s, mode)
-                    } else {
-                        // Tight-budget fallback: single-pass over cell_values matching
-                        // `approximate_search_in_view` without allocating a projection.
-                        let needle_folded = fold_text_boxed(s);
-                        let mut prev_folded: Option<Box<str>> = None;
-                        let mut prev_num: Option<f64> = None;
-                        let mut best: Option<usize> = None;
-                        let mut found_exact_desc = false;
-                        for (idx, cell) in self.cell_values.iter().enumerate() {
-                            let LiteralValue::Text(cell_str) = cell else {
-                                continue;
-                            };
-                            let curr_folded = fold_text_boxed(cell_str);
-                            let curr_num = try_parse_f64_fast(cell_str);
-                            if let Some(pf) = prev_folded.as_ref() {
-                                let c = match (prev_num, curr_num) {
-                                    (Some(x), Some(y)) => cmp_f64_lookup(x, y),
-                                    _ => match pf.as_ref().cmp(curr_folded.as_ref()) {
-                                        std::cmp::Ordering::Less => -1,
-                                        std::cmp::Ordering::Equal => 0,
-                                        std::cmp::Ordering::Greater => 1,
-                                    },
-                                };
-                                if (mode == 1 && c > 0) || (mode == -1 && c < 0) {
-                                    return None;
-                                }
-                            }
-                            if mode == 1 {
-                                if curr_folded.as_ref() <= needle_folded.as_ref() {
-                                    best = Some(idx);
-                                }
-                            } else if !found_exact_desc {
-                                match curr_folded.as_ref().cmp(needle_folded.as_ref()) {
-                                    std::cmp::Ordering::Equal => {
-                                        best = Some(idx);
-                                        found_exact_desc = true;
-                                    }
-                                    std::cmp::Ordering::Greater => {
-                                        best = Some(idx);
-                                    }
-                                    std::cmp::Ordering::Less => {}
-                                }
-                            }
-                            prev_folded = Some(curr_folded);
-                            prev_num = curr_num;
-                        }
-                        best
-                    }
-                } else {
-                    // Rare numeric-text needle compares with both numbers and text;
-                    // match `approximate_search_in_view` in one pass without allocation.
-                    let mut prev: Option<&LiteralValue> = None;
-                    let mut best: Option<usize> = None;
-                    let mut found_exact_desc = false;
-                    for (idx, val) in self.cell_values.iter().enumerate() {
-                        if !is_searchable_for_approximate(val, needle, self.date_system) {
-                            continue;
-                        }
-                        if let Some(p) = prev {
-                            let ok = cmp_for_lookup(p, val, self.date_system)
-                                .is_some_and(|c| if mode == 1 { c <= 0 } else { c >= 0 });
-                            if !ok {
-                                return None;
-                            }
-                        }
-                        if let Some(c) = cmp_for_lookup(val, needle, self.date_system) {
-                            if mode == 1 {
-                                if c <= 0 {
-                                    best = Some(idx);
-                                }
-                            } else if !found_exact_desc {
-                                if c == 0 {
-                                    best = Some(idx);
-                                    found_exact_desc = true;
-                                } else if c > 0 {
-                                    best = Some(idx);
-                                }
-                            }
-                        }
-                        prev = Some(val);
-                    }
-                    best
-                }
-            }
-            _ => None,
+        let prepared = ApproxNeedle::new(needle, self.date_system)?;
+        let class = prepared.class();
+        let cached = self.approx_positions[class.index()]
+            .get_or_init(|| {
+                let positions: Box<[usize]> = self
+                    .cell_values
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| ApproxClass::of_cell(v) == Some(class))
+                    .map(|(i, _)| i)
+                    .collect();
+                let bytes = positions.len().saturating_mul(std::mem::size_of::<usize>());
+                self.try_charge_derived(bytes).then_some(positions)
+            })
+            .as_ref();
+        match cached {
+            Some(positions) => excel_approximate_bisect(positions.len(), mode, |i| {
+                prepared.cmp_cell(&self.cell_values[positions[i]])
+            })
+            .map(|i| positions[i]),
+            // Tight budget: project without caching.
+            None => approximate_match_values(&self.cell_values, needle, mode, self.date_system),
         }
     }
 }
@@ -1296,8 +937,7 @@ mod tests {
             cell_values: Box::new([]),
             budget: None,
             exact: OnceLock::new(),
-            approx_numeric: OnceLock::new(),
-            approx_text: OnceLock::new(),
+            approx_positions: Default::default(),
         }
     }
 
@@ -1814,7 +1454,7 @@ mod tests {
     }
 
     #[test]
-    fn approx_text_projection_matches_uncached_on_mixed_numeric_text_ranges() {
+    fn cached_approx_text_search_matches_uncached_on_mixed_numeric_text_ranges() {
         use crate::builtins::lookup::lookup_utils::approximate_search_in_view;
 
         let asc_values = vec![
@@ -1836,21 +1476,6 @@ mod tests {
         .unwrap() else {
             panic!("expected built asc index");
         };
-
-        let pure_text = [
-            LiteralValue::Text("alpha".into()),
-            LiteralValue::Text("beta".into()),
-            LiteralValue::Text("gamma".into()),
-        ];
-        let pure_proj = ApproxTextProjection::build(&pure_text);
-        assert!(pure_proj.sorted_asc);
-        assert!(pure_proj.lex_sorted_asc);
-        assert!(!pure_proj.sorted_desc);
-        assert!(!pure_proj.lex_sorted_desc);
-
-        let mixed_proj = ApproxTextProjection::build(&asc_idx.cell_values);
-        assert!(mixed_proj.sorted_asc);
-        assert!(!mixed_proj.lex_sorted_asc);
 
         for needle_str in ["1", "1a", "2", "3", "5", "10", "10a", "z", "zz"] {
             let needle = LiteralValue::Text(needle_str.into());

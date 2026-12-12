@@ -2,19 +2,18 @@
 //!
 //! Implementation notes:
 //! - MATCH supports match_type: 0 exact, 1 approximate (largest <= lookup), -1 approximate (smallest >= lookup)
-//! - Approximate modes assume data sorted ascending (1) or descending (-1).
-//! - Unsorted-data behavior: both MATCH and VLOOKUP/HLOOKUP approximate modes
-//!   validate ascending/descending order and return #N/A when the data is not
-//!   sorted. This matches LibreOffice behavior and prevents silently wrong
-//!   results. Excel documents approximate results on unsorted data as "may not
-//!   be correct" rather than erroring; we choose safety. See issue #283.
-//! - Binary search used for approximate modes for efficiency; linear scan for exact or when data has fewer than 8 searchable elements to avoid overhead.
+//! - Approximate modes run Excel's own binary search, which never checks the
+//!   sort order: on sorted data the answer is the largest value <= (1) or the
+//!   smallest value >= (-1) the lookup value; on unsorted data it is wherever
+//!   Excel's bisection leads, as in Excel, never a blanket #N/A (issue #283
+//!   chose #N/A; Excel does not). See `lookup_utils::excel_approximate_bisect`.
+//! - The approximate search is strictly typed: numbers order only against
+//!   numbers, text only against text, logicals only against logicals; blanks,
+//!   errors and values of another type are skipped.
 //! - VLOOKUP/HLOOKUP wrap MATCH logic; VLOOKUP: vertical first column; HLOOKUP: horizontal first row.
 //! - Error handling: lookup-value errors propagate; error cells in approximate lookup vectors are skipped.
-//! - Type coercion: current simple: numbers vs numeric text coerced; text comparison case-insensitive? Excel is case-insensitive for MATCH (without wildcards). We implement case-insensitive for now.
-//!   TODO(excel-nuance): refine boolean/text/number coercion differences.
 
-use super::lookup_utils::{SearchedVector, cmp_for_lookup, find_exact_index};
+use super::lookup_utils::{approximate_match_values, find_exact_index};
 use crate::args::{
     ArgSchema, CoercionPolicy, ShapeKind, ValidationOptions, validate_and_prepare_inline,
 };
@@ -28,102 +27,18 @@ use formualizer_macros::func_caps;
 /// Approximate search over a lookup vector, returning a position in the
 /// *original* vector.
 ///
-/// Entries the search must ignore — blanks, and entries outside the needle's
-/// value class — are projected out first, so they neither occupy a matchable
-/// position nor disturb the binary search's ordering assumption. Error cells
-/// in the lookup vector are skipped by the same projection.
-///
-/// Like the reference-backed MATCH path, this validates that the projected
-/// vector is ordered for the requested mode (ascending for `mode == 1`,
-/// descending for `mode == -1`) and returns `None` (surfaces as `#N/A`) when it
-/// is not. This keeps the array-literal MATCH branch consistent with the
-/// reference branch and with VLOOKUP/HLOOKUP, all of which refuse unsorted
-/// approximate data rather than returning a silently wrong row. (#283)
+/// This is Excel's own search
+/// ([`excel_approximate_bisect`](super::lookup_utils::excel_approximate_bisect)): entries outside
+/// the lookup value's class (blanks, errors, values of another type) are
+/// projected out, and the sort order is never checked, so unsorted data
+/// answers wherever the bisection leads rather than `#N/A`.
 fn binary_search_match(
     slice: &[LiteralValue],
     needle: &LiteralValue,
     mode: i32,
     date_system: DateSystem,
 ) -> Result<Option<usize>, ExcelError> {
-    if mode == 0 || slice.is_empty() {
-        return Ok(None);
-    }
-    let searched = SearchedVector::new(slice, needle, date_system)?;
-
-    let is_sorted = match mode {
-        1 => searched.is_sorted_ascending(),
-        -1 => searched.is_sorted_descending(),
-        _ => return Ok(None),
-    };
-    if !is_sorted {
-        return Ok(None);
-    }
-
-    Ok(binary_search_searched(&searched, needle, mode, date_system)
-        .map(|i| searched.original_position(i)))
-}
-
-/// Same search, but over an already-projected vector and returning an index
-/// into that projection.
-fn binary_search_searched(
-    searched: &SearchedVector<'_>,
-    needle: &LiteralValue,
-    mode: i32,
-    date_system: DateSystem,
-) -> Option<usize> {
-    if mode == 0 || searched.is_empty() {
-        return None;
-    }
-    if mode == 1 {
-        // largest <= needle
-        let mut lo = 0usize;
-        let mut hi = searched.len();
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            match cmp_for_lookup(searched.get(mid), needle, date_system) {
-                Some(c) => {
-                    if c > 0 {
-                        hi = mid;
-                    } else {
-                        lo = mid + 1;
-                    }
-                }
-                None => unreachable!(
-                    "SearchedVector contains only entries comparable with the lookup value"
-                ),
-            }
-        }
-        if lo == 0 { None } else { Some(lo - 1) }
-    } else if mode == -1 {
-        // smallest >= needle on descending input: first exact match if present,
-        // otherwise last entry strictly > needle.
-        let mut lo = 0usize;
-        let mut hi = searched.len();
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            match cmp_for_lookup(searched.get(mid), needle, date_system) {
-                Some(c) => {
-                    if c > 0 {
-                        lo = mid + 1;
-                    } else {
-                        hi = mid;
-                    }
-                }
-                None => unreachable!(
-                    "SearchedVector contains only entries comparable with the lookup value"
-                ),
-            }
-        }
-        if lo < searched.len() && cmp_for_lookup(searched.get(lo), needle, date_system) == Some(0) {
-            Some(lo)
-        } else if lo > 0 {
-            Some(lo - 1)
-        } else {
-            None
-        }
-    } else {
-        None
-    }
+    Ok(approximate_match_values(slice, needle, mode, date_system))
 }
 
 /// Preserve lookup-value errors ahead of validation errors in the optional
@@ -172,7 +87,7 @@ pub struct MatchFn;
 /// - Exact matching never selects a blank candidate. A blank lookup value retains numeric-zero semantics and can select a real numeric zero, but not blank, text, or boolean candidates.
 /// - `match_type=1` looks for the largest value less than or equal to the lookup value.
 /// - `match_type=-1` looks for the smallest value greater than or equal to the lookup value.
-/// - Approximate modes require sorted data. MATCH detects unsorted input and returns `#N/A`, matching the same guard applied by VLOOKUP and HLOOKUP.
+/// - Approximate modes run Excel's binary search and never check the sort order: on unsorted data the answer is wherever that search leads, as in Excel (`MATCH(3,{1,5,2,4},1)` is 1). Only values of the lookup value's type are compared; blanks, errors and other types are skipped.
 /// - If no match is found, returns `#N/A`.
 ///
 /// # Examples
@@ -203,8 +118,8 @@ pub struct MatchFn;
 ///   - XLOOKUP
 ///   - VLOOKUP
 /// faq:
-///   - q: "Why does MATCH with match_type 1 or -1 return #N/A on unsorted data?"
-///     a: "Approximate modes assume ordered lookup data; this implementation treats detected unsorted inputs as no valid match and returns #N/A."
+///   - q: "What does MATCH with match_type 1 or -1 return on unsorted data?"
+///     a: "The position Excel's binary search reaches, exactly as Excel does; the sort order is never checked, so sort the data for a meaningful answer."
 ///   - q: "When are wildcards interpreted in MATCH?"
 ///     a: "Wildcard patterns (*, ?, ~ escapes) are only applied in exact mode (match_type=0) for text lookup values."
 /// ```
@@ -384,10 +299,9 @@ impl MatchFn {
                         )));
                     }
 
-                    // Approximate modes: use the cached sorted projection on the
-                    // lookup index when warmed (O(1) sortedness guard + O(log N)
-                    // binary search), or stream directly over Arrow chunks without
-                    // materializing a column Vec when below the cache threshold.
+                    // Approximate modes: Excel's bisection over the cached per-class
+                    // projection of the lookup index when warmed (O(log N)), or one
+                    // projecting pass over the axis when below the cache threshold.
                     let axis = if rv.dims().1 == 1 {
                         Some(LookupAxis::ColumnInView(0))
                     } else if rv.dims().0 == 1 {
@@ -491,7 +405,7 @@ pub struct VLookupFn;
 /// - `range_lookup` defaults to `TRUE`, matching Excel and LibreOffice.
 /// - When `range_lookup=TRUE`, approximate match logic is used against the first column.
 /// - In exact mode, a blank candidate never matches. A blank lookup value matches a real numeric zero, but not blank, text, or boolean candidates.
-/// - Approximate matching assumes the first column is sorted ascending. Unsorted data is detected and returns `#N/A` rather than a silently wrong row, matching LibreOffice Calc (#283).
+/// - Approximate matching runs Excel's binary search over the first column and never checks the sort order: on unsorted data the row is wherever that search leads, as in Excel. Only values of the lookup value's type are compared.
 /// - Numeric `range_lookup` values use logical coercion: zero is exact and nonzero is approximate.
 /// - If the lookup value is not found, returns `#N/A`.
 /// - If `col_index_num` is invalid, returns `#REF!` (or `#VALUE!` if non-numeric).
@@ -710,12 +624,12 @@ impl VLookupFn {
                     )?
                 }
             } else if let Some(index) = ctx.get_lookup_index(&rv, LookupAxis::ColumnInView(0)) {
-                // Cached sorted projection on the lookup index: O(1) sortedness
-                // guard and O(log N) binary search with zero per-call materialization.
+                // Cached per-class projection on the lookup index: O(log N)
+                // bisection with zero per-call materialization.
                 index.find_approximate(&lookup_value, 1)
             } else {
-                // Below-threshold / uncached approximate mode: single-pass streaming
-                // over Arrow chunks without materializing a column Vec.
+                // Below-threshold / uncached approximate mode: one projecting pass
+                // over the first column, then the bisection.
                 super::lookup_utils::approximate_search_in_view(
                     &rv,
                     LookupAxis::ColumnInView(0),
@@ -796,7 +710,7 @@ pub struct HLookupFn;
 /// - `range_lookup` defaults to `TRUE`, matching Excel and LibreOffice.
 /// - When `range_lookup=TRUE`, approximate match logic is used against the first row.
 /// - In exact mode, a blank candidate never matches. A blank lookup value matches a real numeric zero, but not blank, text, or boolean candidates.
-/// - Approximate matching assumes the first row is sorted ascending. Unsorted data is detected and returns `#N/A` rather than a silently wrong column, matching LibreOffice Calc (#283).
+/// - Approximate matching runs Excel's binary search over the first row and never checks the sort order: on unsorted data the column is wherever that search leads, as in Excel. Only values of the lookup value's type are compared.
 /// - Numeric `range_lookup` values use logical coercion: zero is exact and nonzero is approximate.
 /// - If the lookup value is not found, returns `#N/A`.
 /// - If `row_index_num` is invalid, returns `#REF!` (or `#VALUE!` if non-numeric).
@@ -966,8 +880,8 @@ impl HLookupFn {
             }
             let col_idx_opt = if approximate {
                 if let Some(index) = ctx.get_lookup_index(&rv, LookupAxis::RowInView(0)) {
-                    // Cached sorted projection on the lookup index: O(1) sortedness
-                    // guard and O(log N) binary search.
+                    // Cached per-class projection on the lookup index: O(log N)
+                    // bisection.
                     index.find_approximate(&lookup_value, 1)
                 } else {
                     super::lookup_utils::approximate_search_in_view(
@@ -1172,7 +1086,8 @@ mod tests {
             .into_literal();
         assert!(matches!(v_desc2, LiteralValue::Error(e) if e.kind == ExcelErrorKind::Na));
 
-        // Unsorted detection: 10, 30, 20, 40, 50 (not sorted ascending)
+        // Unsorted ascending: 10, 30, 20, 40, 50. Excel's bisection probes 20
+        // (below 30), then 40 (above), and settles on position 3.
         let wb3 = TestWorkbook::new()
             .with_function(Arc::new(MatchFn))
             .with_cell_a1("Sheet1", "A1", LiteralValue::Int(10))
@@ -1196,8 +1111,9 @@ mod tests {
             .dispatch(&args_unsorted, &ctx3.function_context(None))
             .unwrap()
             .into_literal();
-        assert!(matches!(v_unsorted, LiteralValue::Error(e) if e.kind == ExcelErrorKind::Na));
-        // Unsorted detection descending: 50, 30, 40, 20, 10
+        assert_eq!(v_unsorted, LiteralValue::Int(3));
+        // Unsorted descending: 50, 30, 40, 20, 10. The -1 bisection probes 40
+        // (above 30, moves right), then 20 (below, moves left): position 3.
         let wb4 = TestWorkbook::new()
             .with_function(Arc::new(MatchFn))
             .with_cell_a1("Sheet1", "A1", LiteralValue::Int(50))
@@ -1222,7 +1138,7 @@ mod tests {
             .dispatch(&args_unsorted_desc, &ctx4.function_context(None))
             .unwrap()
             .into_literal();
-        assert!(matches!(v_unsorted_desc, LiteralValue::Error(e) if e.kind == ExcelErrorKind::Na));
+        assert_eq!(v_unsorted_desc, LiteralValue::Int(3));
     }
 
     #[test]
@@ -1664,9 +1580,10 @@ mod tests {
     }
 
     #[test]
-    fn vlookup_approximate_returns_na_on_unsorted_data() {
-        // Regression test for #283: VLOOKUP with range_lookup=TRUE on unsorted
-        // data must return #N/A rather than silently wrong results.
+    fn vlookup_approximate_follows_excel_bisection_on_unsorted_data() {
+        // Excel never checks the sort order. Over the unsorted key row
+        // 30,10,50,20,40 the bisection probes 50 (above 45), then 30 and 10
+        // (both below), and answers the 10: "b". It is not #N/A.
         let wb = TestWorkbook::new()
             .with_function(Arc::new(VLookupFn))
             .with_cell_a1("Sheet1", "A1", LiteralValue::Int(30))
@@ -1682,7 +1599,7 @@ mod tests {
         let ctx = wb.interpreter();
         let f = ctx.context.get_function("", "VLOOKUP").unwrap();
 
-        let needle = lit(LiteralValue::Int(25));
+        let needle = lit(LiteralValue::Int(45));
         let table = ASTNode::new(
             ASTNodeType::Reference {
                 original: "A1:B5".into(),
@@ -1703,10 +1620,7 @@ mod tests {
             .dispatch(&args, &ctx.function_context(None))
             .unwrap()
             .into_literal();
-        assert!(
-            matches!(v, LiteralValue::Error(ref e) if e.kind == ExcelErrorKind::Na),
-            "VLOOKUP on unsorted data should return #N/A, got {v:?}"
-        );
+        assert_eq!(v, LiteralValue::Text("b".into()));
     }
 
     #[test]
@@ -1753,9 +1667,10 @@ mod tests {
     }
 
     #[test]
-    fn hlookup_approximate_returns_na_on_unsorted_data() {
-        // Regression test for #283: HLOOKUP with range_lookup=TRUE on unsorted
-        // first-row data must return #N/A, mirroring VLOOKUP.
+    fn hlookup_approximate_follows_excel_bisection_on_unsorted_data() {
+        // Excel never checks the sort order. Over the unsorted key row
+        // 30,10,50,20,40 the bisection probes 50 (above 45), then 30 and 10
+        // (both below), and answers the 10: "b". It is not #N/A.
         let wb = TestWorkbook::new()
             .with_function(Arc::new(HLookupFn))
             .with_cell_a1("Sheet1", "A1", LiteralValue::Int(30))
@@ -1771,7 +1686,7 @@ mod tests {
         let ctx = wb.interpreter();
         let f = ctx.context.get_function("", "HLOOKUP").unwrap();
 
-        let needle = lit(LiteralValue::Int(25));
+        let needle = lit(LiteralValue::Int(45));
         let table = ASTNode::new(
             ASTNodeType::Reference {
                 original: "A1:E2".into(),
@@ -1792,10 +1707,7 @@ mod tests {
             .dispatch(&args, &ctx.function_context(None))
             .unwrap()
             .into_literal();
-        assert!(
-            matches!(v, LiteralValue::Error(ref e) if e.kind == ExcelErrorKind::Na),
-            "HLOOKUP on unsorted data should return #N/A, got {v:?}"
-        );
+        assert_eq!(v, LiteralValue::Text("b".into()));
     }
 
     #[test]
@@ -2036,23 +1948,26 @@ mod tests {
             LiteralValue::Empty,
             LiteralValue::Int(20),
         ];
+        // Projected [10, 30, 20]: the probe 30 is above 25, the probe 10 below:
+        // Excel answers the 10 at its original position, never #N/A.
         assert_eq!(
             binary_search_match(&unsorted, &LiteralValue::Int(25), 1, DateSystem::Excel1900)
                 .unwrap(),
-            None
+            Some(1)
         );
     }
 
     #[test]
-    fn hlookup_approximate_array_literal_returns_na_on_unsorted_data() {
-        // Regression test for #283: the array-literal HLOOKUP path must apply
-        // the same sortedness guard as the reference path.
+    fn hlookup_approximate_array_literal_follows_excel_bisection_on_unsorted_data() {
+        // Excel never checks the sort order. Over the unsorted key row
+        // 30,10,50,20,40 the bisection probes 50 (above 45), then 30 and 10
+        // (both below), and answers the 10: "b". It is not #N/A.
         let wb = TestWorkbook::new().with_function(Arc::new(HLookupFn));
         let ctx = wb.interpreter();
         let f = ctx.context.get_function("", "HLOOKUP").unwrap();
 
         // {30,10,50,20,40 ; "a","b","c","d","e"} — first row unsorted.
-        let needle = lit(LiteralValue::Int(25));
+        let needle = lit(LiteralValue::Int(45));
         let table = lit(LiteralValue::Array(vec![
             vec![
                 LiteralValue::Int(30),
@@ -2082,10 +1997,7 @@ mod tests {
             .dispatch(&args, &ctx.function_context(None))
             .unwrap()
             .into_literal();
-        assert!(
-            matches!(v, LiteralValue::Error(ref e) if e.kind == ExcelErrorKind::Na),
-            "HLOOKUP array-literal on unsorted data should return #N/A, got {v:?}"
-        );
+        assert_eq!(v, LiteralValue::Text("b".into()));
     }
 
     #[test]
@@ -2128,11 +2040,10 @@ mod tests {
     }
 
     #[test]
-    fn match_approximate_array_literal_returns_na_on_unsorted_data() {
-        // Regression test for #283: MATCH's array-literal branch previously
-        // called the unguarded search, so MATCH(2.5, {3,2,1}, 1) returned 3
-        // while VLOOKUP(2.5, {3,...;...}, 2, TRUE) returned #N/A. The guard is
-        // now shared, so an ascending MATCH over descending data is #N/A.
+    fn match_approximate_array_literal_follows_excel_bisection_on_unsorted_data() {
+        // Excel never checks the sort order: MATCH(2.5, {3,2,1}, 1) probes 2
+        // and 1 (both below 2.5) and answers 3, the same search VLOOKUP and
+        // HLOOKUP run.
         let wb = TestWorkbook::new().with_function(Arc::new(MatchFn));
         let ctx = wb.interpreter();
         let f = ctx.context.get_function("", "MATCH").unwrap();
@@ -2154,10 +2065,7 @@ mod tests {
             .dispatch(&args, &ctx.function_context(None))
             .unwrap()
             .into_literal();
-        assert!(
-            matches!(v, LiteralValue::Error(ref e) if e.kind == ExcelErrorKind::Na),
-            "MATCH(2.5, {{3,2,1}}, 1) should return #N/A on unsorted data, got {v:?}"
-        );
+        assert_eq!(v, LiteralValue::Int(3));
     }
 
     #[test]
