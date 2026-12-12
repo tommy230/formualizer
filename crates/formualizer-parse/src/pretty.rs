@@ -106,6 +106,11 @@ fn child_needs_parens(
 fn unary_operand_needs_parens(unary_op: &str, operand: &ASTNode) -> bool {
     match unary_op {
         "%" | "#" => matches!(operand.node_type, ASTNodeType::BinaryOp { .. }),
+        // Prefix `@` binds tighter than postfix `%` (see the parser), so an
+        // intersection of a percentage keeps its parentheses: `@(A1:A8%)`.
+        "@" if matches!(&operand.node_type, ASTNodeType::UnaryOp { op, .. } if op.as_str() == "%") => {
+            true
+        }
         _ => {
             let operand_prec = node_precedence(operand);
             operand_prec < unary_precedence(unary_op)

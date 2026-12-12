@@ -3091,17 +3091,21 @@ impl Parser {
             return None;
         }
 
-        let op = if span.token_type == TokenType::OpPrefix {
-            "u"
-        } else {
-            self.semantic_span_value(span)
+        // Prefix `@` (implicit intersection) binds tighter than postfix `%`,
+        // as in Excel: `@A1:A8%` is `(@A1:A8)%`, the percentage of the
+        // intersected cell. Prefix `+` / `-` keep their slot below `%`.
+        let op = match span.token_type {
+            TokenType::OpPrefix if self.span_value(span) == "@" => "@",
+            TokenType::OpPrefix => "u",
+            _ => self.semantic_span_value(span),
         };
 
         match op {
-            "#" => Some((11, Associativity::Left)),
-            ":" => Some((10, Associativity::Left)),
-            " " => Some((9, Associativity::Left)),
-            "," => Some((8, Associativity::Left)),
+            "#" => Some((12, Associativity::Left)),
+            ":" => Some((11, Associativity::Left)),
+            " " => Some((10, Associativity::Left)),
+            "," => Some((9, Associativity::Left)),
+            "@" => Some((8, Associativity::Right)),
             "%" => Some((7, Associativity::Left)),
             "u" => Some((6, Associativity::Right)),
             "^" => Some((5, Associativity::Left)),
@@ -3217,7 +3221,7 @@ impl Parser {
 
     #[expect(
         clippy::arithmetic_side_effects,
-        reason = "precedence comes from the span_precedence table (at most 11), so precedence + 1 fits in u8"
+        reason = "precedence comes from the span_precedence table (at most 12), so precedence + 1 fits in u8"
     )]
     fn parse_bp_inner(&mut self, min_precedence: u8) -> Result<BuiltNode, ParserError> {
         let mut left = self.parse_prefix()?;
