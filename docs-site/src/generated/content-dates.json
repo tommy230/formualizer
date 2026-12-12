@@ -944,8 +944,8 @@
     "sha256": "8e4d6fe79ba276da34eb15983488d8765456d0fd0685d911a23442ef718bbefe"
   },
   "docs-site/content/docs/reference/functions/lookup/filter.mdx": {
-    "date": "2026-12-10",
-    "sha256": "fd43ffa8bac8d3e982bc47c355099b5bdf5d1311c6076584318b8becb38210da"
+    "date": "2026-12-12",
+    "sha256": "763bbf940122e24a70a2596e7b4b23438b3e32a1b4a9e99f18aa9b9f08f4d062"
   },
   "docs-site/content/docs/reference/functions/lookup/groupby.mdx": {
     "date": "2026-12-10",

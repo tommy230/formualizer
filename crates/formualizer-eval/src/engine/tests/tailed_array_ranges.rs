@@ -273,8 +273,9 @@ fn blocker2_filter_uses_corner_tail_when_array_taller_than_include_active() {
             .set_cell_value("Data", r, 1, LiteralValue::Int(i64::from(r)))
             .unwrap();
     }
-    // Left!B1:D10 has active=(2, 1), Right!E1:G1 has active=(1, 1).
-    // In cols C..D vs F..G, Empty=Empty is TRUE in right_tail (rows 0..2) AND corner_tail (rows 2..10).
+    // Left!B1:B10 has active=(2, 1) and Right!E1:E10 active=(1, 1): the mask is
+    // FALSE on rows 1..2 (5<=1, 5<=blank) and TRUE in its tail (blank<=blank),
+    // so the 10-row array is taller than the include's active rows.
     engine
         .set_cell_value("Left", 1, 2, LiteralValue::Int(5))
         .unwrap();
@@ -290,7 +291,7 @@ fn blocker2_filter_uses_corner_tail_when_array_taller_than_include_active() {
             "Out",
             1,
             1,
-            parse("=SUM(FILTER(Data!A1:A10, Left!B1:D10=Right!E1:G1))").unwrap(),
+            parse("=SUM(FILTER(Data!A1:A10, Left!B1:B10<=Right!E1:E10))").unwrap(),
         )
         .unwrap();
     engine
@@ -298,19 +299,32 @@ fn blocker2_filter_uses_corner_tail_when_array_taller_than_include_active() {
             "Out",
             2,
             1,
-            parse("=ROWS(FILTER(Data!A1:A10, Left!B1:D10=Right!E1:G1))").unwrap(),
+            parse("=ROWS(FILTER(Data!A1:A10, Left!B1:B10<=Right!E1:E10))").unwrap(),
+        )
+        .unwrap();
+    // A multi-column mask selects neither rows nor columns: Excel's #VALUE!.
+    engine
+        .set_cell_formula(
+            "Out",
+            3,
+            1,
+            parse("=FILTER(Data!A1:A10, Left!B1:D10=Right!E1:G1)").unwrap(),
         )
         .unwrap();
     engine.evaluate_all().unwrap();
 
     assert_eq!(
         engine.get_cell_value("Out", 1, 1),
-        Some(LiteralValue::Number(55.0))
+        Some(LiteralValue::Number(52.0))
     );
     assert_eq!(
         engine.get_cell_value("Out", 2, 1),
-        Some(LiteralValue::Number(10.0))
+        Some(LiteralValue::Number(8.0))
     );
+    assert!(matches!(
+        engine.get_cell_value("Out", 3, 1),
+        Some(LiteralValue::Error(e)) if e.kind == formualizer_common::ExcelErrorKind::Value
+    ));
 }
 
 #[test]

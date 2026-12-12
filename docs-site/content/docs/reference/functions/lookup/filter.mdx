@@ -1,12 +1,12 @@
 ---
 title: "FILTER"
 seoTitle: "FILTER function: formula syntax and examples"
-description: "Filters rows from an array using a Boolean include mask. =FILTER(array, include, [if_empty])"
+description: "Filters rows or columns from an array using a Boolean include mask. =FILTER(array, include, [if_empty])"
 ---
 
-Filters rows from an array using a Boolean include mask.
+Filters rows or columns from an array using a Boolean include mask.
 
-`FILTER` returns only rows where the include condition evaluates to true.
+`FILTER` returns rows for a vertical mask and columns for a horizontal mask.
 
 The Formualizer engine in this repository at 0.17.1 plus unreleased changes computes the example results. Known differences from Excel are listed on this page.
 
@@ -23,9 +23,11 @@ The Formualizer engine in this repository at 0.17.1 plus unreleased changes comp
 | `if_empty` | any | Optional | — |
 
 ## Remarks
- - `include` must have the same row count as `array`, or a single row used as broadcast.
- - A row is kept if any include cell for that row is truthy.
- - If no rows match, `if_empty` is returned when supplied; otherwise `#CALC!`.
+ - `include` must be one column as tall as `array` (selects rows) or one row as wide as
+   `array` (selects columns).
+ - Mask entries are read in order: numbers are zero/nonzero, blank is FALSE, the first error
+   is the result and the first text entry (even `"TRUE"`) returns `#VALUE!`.
+ - If nothing matches, `if_empty` is returned when supplied; otherwise `#CALC!`.
  - Results spill as dynamic arrays.
 
 ## Error cases
@@ -88,7 +90,7 @@ The Formualizer engine in this repository at 0.17.1 plus unreleased changes comp
 FILTER returns if_empty when provided; otherwise it returns #CALC! to signal an empty result set.
 
 ### How strict is include shape matching?
-include must match array row count or be a single broadcast row; incompatible dimensions return #VALUE!.
+include must be a column matching the array's rows or a row matching its columns; any other shape returns #VALUE!.
 
 ## Implementation
 

@@ -9126,10 +9126,10 @@
     "name": "FILTER",
     "noindex": false,
     "registrationSource": "crates/formualizer-eval/src/builtins/lookup/dynamic.rs",
-    "shortSummary": "Filters rows from an array using a Boolean include mask.",
+    "shortSummary": "Filters rows or columns from an array using a Boolean include mask.",
     "signature": "=FILTER(array, include, [if_empty])",
     "typeName": "FilterFn",
-    "uniqueShare": 0.746268656716418,
+    "uniqueShare": 0.7713004484304933,
     "variadic": false
   },
   "lookup/groupby": {

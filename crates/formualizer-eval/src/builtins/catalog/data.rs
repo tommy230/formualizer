@@ -150,7 +150,7 @@ pub(super) static CATALOG: &[F] = &[
     F::new("FACTDOUBLE", &[], "Returns the double factorial of a number.", 1, Some(1), &[A::new("number", true)], None, false, "math/factdouble"),
     F::new("FALSE", &[], "Returns the logical constant FALSE.", 0, Some(0), &[], None, false, "logical/false"),
     F::new("FDIST", &[], "Returns the right-tailed F probability (legacy name).", 3, Some(3), &[A::new("x", true), A::new("deg_freedom1", true), A::new("deg_freedom2", true)], None, false, "stats/fdist"),
-    F::new("FILTER", &[], "Filters rows from an array using a Boolean include mask.", 2, Some(3), &[A::new("array", true), A::new("include", true), A::new("if_empty", false)], None, false, "lookup/filter"),
+    F::new("FILTER", &[], "Filters rows or columns from an array using a Boolean include mask.", 2, Some(3), &[A::new("array", true), A::new("include", true), A::new("if_empty", false)], None, false, "lookup/filter"),
     F::new("FIND", &[], "Returns the 1-based position of one text string inside another.", 2, Some(3), &[A::new("find_text", true), A::new("within_text", true), A::new("start_num", false)], None, false, "text/find"),
     F::new("FINDB", &[], "Finds text within text using 1-based UTF-16 code unit positions.", 2, Some(3), &[A::new("find_text", true), A::new("within_text", true), A::new("start_num", false)], None, false, "text/findb"),
     F::new("FINV", &[], "Returns the inverse of the right-tailed F probability (legacy name).", 3, Some(3), &[A::new("probability", true), A::new("deg_freedom1", true), A::new("deg_freedom2", true)], None, false, "stats/finv"),
