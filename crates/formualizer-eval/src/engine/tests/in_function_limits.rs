@@ -1065,7 +1065,9 @@ fn workday_is_num_outside_the_date_range_without_stepping_to_it() {
         ("=WORKDAY(45292,0)", 45292.0),
         ("=WORKDAY.INTL(45292,5,11)", 45297.0),
         ("=WORKDAY(DATE(9999,12,24),5)", 2_958_465.0),
-        ("=WORKDAY(8,-5)", 1.0),
+        // Serial 1 is Excel's Sunday 1900-01-01 (`WEEKDAY(1)` is 1), so
+        // the fifth workday before Sunday serial 8 is Monday serial 2.
+        ("=WORKDAY(8,-5)", 2.0),
     ] {
         assert_eq!(number(eval_a1(formula)), expected, "{formula}");
     }
