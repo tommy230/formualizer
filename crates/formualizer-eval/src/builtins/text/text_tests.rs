@@ -725,4 +725,112 @@ mod tests {
             LiteralValue::Text("helLO!".into())
         );
     }
+
+    /// Excel parity: logicals as text, count arguments, cycling TEXTJOIN
+    /// delimiters, Unicode SEARCH folding and TEXTAFTER/TEXTBEFORE instances.
+    #[test]
+    fn text_builtins_excel_parity() {
+        use crate::engine::{Engine, EvalConfig};
+        use formualizer_common::ExcelErrorKind;
+        use formualizer_parse::parser::parse;
+
+        crate::builtins::load_builtins();
+        let mut engine = Engine::new(TestWorkbook::new(), EvalConfig::default());
+        for (row, value) in (1..).zip(["1", "2", "3", "4", "5"]) {
+            engine
+                .set_cell_value(
+                    "Sheet1",
+                    row,
+                    1,
+                    LiteralValue::Number(value.parse().unwrap()),
+                )
+                .unwrap();
+        }
+        engine
+            .set_cell_value("Sheet1", 1, 4, LiteralValue::Text("B".into()))
+            .unwrap();
+        engine
+            .set_cell_value("Sheet1", 2, 4, LiteralValue::Text("C".into()))
+            .unwrap();
+        engine
+            .set_cell_value("Sheet1", 1, 5, LiteralValue::Text("Straße ÄÖ".into()))
+            .unwrap();
+        let text = |s: &str| LiteralValue::Text(s.into());
+        let err = |kind| LiteralValue::Error(formualizer_common::ExcelError::new(kind));
+        let cases = [
+            ("=TEXT(TRUE,\"0\")", text("TRUE")),
+            ("=TEXT(FALSE,\"0.00\")", text("FALSE")),
+            ("=LEFT(TRUE,2)", text("TR")),
+            ("=RIGHT(TRUE,2)", text("UE")),
+            ("=MID(FALSE,2,3)", text("ALS")),
+            ("=CODE(TRUE)", LiteralValue::Number(84.0)),
+            ("=UNICHAR(55296)", err(ExcelErrorKind::Na)),
+            ("=UNICHAR(57343)", err(ExcelErrorKind::Na)),
+            ("=UNICHAR(0)", err(ExcelErrorKind::Value)),
+            ("=TEXTJOIN(D1:D2,TRUE,A1:A5)", text("1B2C3B4C5")),
+            ("=TEXTJOIN({\"-\",\"+\"},TRUE,1,2,3,4)", text("1-2+3-4")),
+            ("=TEXTJOIN(D1,TRUE,A1:A3)", text("1B2B3")),
+            ("=REPLACE(\"abcdef\",10,3,\"Z\")", text("abcdefZ")),
+            ("=REPLACE(\"abc\",4,0,\"Z\")", text("abcZ")),
+            (
+                "=REPLACE(\"abc\",1,\"bad\",\"x\")",
+                err(ExcelErrorKind::Value),
+            ),
+            ("=REPLACE(\"abc\",\"2\",1,\"x\")", text("axc")),
+            ("=MID(\"abc\",\"x\",1)", err(ExcelErrorKind::Value)),
+            ("=SEARCH(\"ä\",E1)", LiteralValue::Int(8)),
+            ("=SEARCH(\"σ\",\"ΣΑΣ\")", LiteralValue::Int(1)),
+            ("=SEARCH(\"ς\",\"ΣΑΣ\")", LiteralValue::Int(1)),
+            ("=SEARCH(\"ss\",\"Straße\")", err(ExcelErrorKind::Value)),
+            ("=SEARCH(\"ö?\",E1)", err(ExcelErrorKind::Value)),
+            ("=SEARCH(\"ä?\",E1)", LiteralValue::Int(8)),
+            ("=TEXTAFTER(\"a-b-c\",\"-\",6)", err(ExcelErrorKind::Value)),
+            ("=TEXTAFTER(\"a-b-c\",\"-\",-6)", err(ExcelErrorKind::Value)),
+            ("=TEXTAFTER(\"a-b-c\",\"-\",5)", err(ExcelErrorKind::Na)),
+            (
+                "=TEXTAFTER(\"a-b\",\"-\",\"12\")",
+                err(ExcelErrorKind::Value),
+            ),
+            ("=TEXTAFTER(\"aaa\",\"aa\",-1)", text("")),
+            ("=TEXTBEFORE(\"aaa\",\"aa\",-1)", text("a")),
+            ("=TEXTAFTER(\"aaa\",\"aa\",1)", text("a")),
+            ("=TEXTAFTER(\"xAAa\",\"aa\",-1,1)", text("")),
+            ("=TEXTBEFORE(\"xAAa\",\"aa\",-1,1)", text("xA")),
+            ("=TEXTBEFORE(\"a-b-c\",\"-\",-2)", text("a")),
+            // Reverse overlapping matches, case-insensitive with non-ASCII text.
+            ("=TEXTAFTER(\"éAAA\",\"aa\",-1,1)", text("")),
+            ("=TEXTBEFORE(\"éAAA\",\"aa\",-1,1)", text("éA")),
+            ("=TEXTAFTER(\"éAAA\",\"aa\",-2,1)", err(ExcelErrorKind::Na)),
+            ("=TEXTAFTER(\"éAAA\",\"aa\",-2,1,1)", text("éAAA")),
+            ("=TEXTAFTER(\"éAAA\",\"aa\",-1)", err(ExcelErrorKind::Na)),
+            // Lowercasing changes a character's length (ẞ to ß).
+            ("=TEXTAFTER(\"xẞẞ\",\"ß\",-1,1)", text("")),
+            ("=TEXTBEFORE(\"xẞẞ\",\"ß\",-1,1)", text("xẞ")),
+            // Delimiter arrays scan from the end too.
+            ("=TEXTAFTER(\"aaa\",{\"x\",\"aa\"},-1)", text("")),
+            ("=TEXTAFTER(\"éAAA\",{\"x\",\"aa\"},-1,1)", text("")),
+            ("=TEXTAFTER(\"a-b+c\",{\"-\",\"+\"},-1)", text("c")),
+            ("=TEXTAFTER(\"a-b+c\",{\"-\",\"+\"},-2)", text("b+c")),
+            ("=TEXTBEFORE(\"a-b+c\",{\"-\",\"+\"},-2)", text("a")),
+        ];
+        for (row, (formula, _)) in (1..).zip(&cases) {
+            engine
+                .set_cell_formula("Sheet1", row, 10, parse(formula).unwrap())
+                .unwrap();
+        }
+        engine.evaluate_all().unwrap();
+        for (row, (formula, expected)) in (1..).zip(&cases) {
+            let got = engine.get_cell_value("Sheet1", row, 10).unwrap();
+            match (&got, expected) {
+                (LiteralValue::Error(g), LiteralValue::Error(e)) => {
+                    assert_eq!(g.kind, e.kind, "{formula}")
+                }
+                (LiteralValue::Number(n), LiteralValue::Int(i))
+                | (LiteralValue::Int(i), LiteralValue::Number(n)) => {
+                    assert_eq!(*n, *i as f64, "{formula}")
+                }
+                _ => assert_eq!(&got, expected, "{formula}"),
+            }
+        }
+    }
 }

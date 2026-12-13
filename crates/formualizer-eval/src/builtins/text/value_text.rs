@@ -405,12 +405,12 @@ impl Function for TextFn {
                     }
                 }
             }
+            // Number formats do not apply to logicals: Excel returns TRUE or
+            // FALSE as text whatever the format (`TEXT(TRUE,"0")` is "TRUE").
             LiteralValue::Boolean(b) => {
-                if b {
-                    1.0
-                } else {
-                    0.0
-                }
+                return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Text(
+                    if b { "TRUE" } else { "FALSE" }.into(),
+                )));
             }
             LiteralValue::Empty => 0.0,
             LiteralValue::Error(e) => {

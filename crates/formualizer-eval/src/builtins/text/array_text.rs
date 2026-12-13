@@ -238,6 +238,65 @@ pub(super) fn visit_matches(
     Ok(())
 }
 
+/// Visit non-overlapping matches scanning from the end of the text, for a
+/// negative instance: the mirror of [`visit_matches`]. Overlapping
+/// candidates resolve towards the end (`"aa"` in `"aaa"` matches at 1), the
+/// match ending latest wins, and of several ending at one position the first
+/// listed. Case-insensitive matching uses the same folded haystack, so
+/// `"aa"` in `"éAAA"` matches the last two `A`s.
+pub(super) fn visit_matches_rev(
+    text: &str,
+    delimiters: &[String],
+    case_insensitive: bool,
+    poll: &mut WorkPoll,
+    mut visit: impl FnMut(usize, usize) -> bool,
+) -> Result<(), ExcelError> {
+    poll.tick_and_poll()?;
+    let haystack = Haystack::new(text, case_insensitive);
+    let mut cursor = haystack.searched().len();
+    // Each delimiter's latest whole-character match ending at or before the
+    // cursor, or `Some(None)` when there is none before it.
+    let mut next: Vec<Option<Option<Match>>> = vec![None; delimiters.len()];
+
+    while cursor > 0 {
+        let mut latest: Option<Match> = None;
+
+        for (index, delim) in delimiters.iter().enumerate() {
+            poll.tick()?;
+            if delim.is_empty() {
+                continue;
+            }
+            let found = match next[index] {
+                Some(Some(found)) if found.0.1 <= cursor => Some(found),
+                Some(None) => None,
+                _ => {
+                    let found = rfind_before(&haystack, cursor, delim, poll)?;
+                    next[index] = Some(found);
+                    found
+                }
+            };
+            // Of several matches ending at one position the first listed wins.
+            if let Some(found) = found
+                && latest.is_none_or(|best| found.0.1 > best.0.1)
+            {
+                latest = Some(found);
+                if found.0.1 == cursor {
+                    break;
+                }
+            }
+        }
+
+        let Some(((start, _), (original_start, original_end))) = latest else {
+            break;
+        };
+        if !visit(original_start, original_end) {
+            break;
+        }
+        cursor = start;
+    }
+    Ok(())
+}
+
 pub(super) fn fold_delimiters(
     delimiters: &mut [String],
     poll: &mut WorkPoll,
@@ -279,6 +338,40 @@ fn find_from(
         // The match splits the lowercase form of one character; resume at
         // the next character of the searched text.
         from = start + searched[start..].chars().next().map_or(1, char::len_utf8);
+    }
+    Ok(None)
+}
+
+/// The last match of `delim` (not empty) ending at or before `until` in the
+/// searched text that starts and ends on a character of the original.
+fn rfind_before(
+    haystack: &Haystack<'_>,
+    mut until: usize,
+    delim: &str,
+    poll: &mut WorkPoll,
+) -> Result<Option<Match>, ExcelError> {
+    let searched = haystack.searched();
+    while until > 0 {
+        let found = searched[..until].rfind(delim);
+        let scanned = found.map_or(until, |at| until - at);
+        poll.advance((scanned / 16) as u64 + 1)?;
+        let Some(start) = found else {
+            return Ok(None);
+        };
+        let end = start + delim.len();
+        if let (Some(original_start), Some(original_end)) = (
+            haystack.original_offset(start),
+            haystack.original_offset(end),
+        ) {
+            return Ok(Some(((start, end), (original_start, original_end))));
+        }
+        // The match splits the lowercase form of one character; look for one
+        // ending at least a character earlier.
+        until = end
+            - searched[..end]
+                .chars()
+                .next_back()
+                .map_or(1, char::len_utf8);
     }
     Ok(None)
 }

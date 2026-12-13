@@ -31,7 +31,7 @@ fn to_text<'a, 'b>(a: &ArgumentHandle<'a, 'b>) -> Result<String, ExcelError> {
         LiteralValue::Int(i) => i.to_string(),
         LiteralValue::Number(f) => crate::coercion::number_to_text(f),
         LiteralValue::Error(e) => return Err(e),
-        other => other.to_string(),
+        other => crate::coercion::to_text_invariant(&other),
     })
 }
 
@@ -217,9 +217,12 @@ pub(super) fn eval_search<'a, 'b, T: TextUnit>(
             ExcelError::new_value(),
         )));
     }
-    let needle = to_text(&args[0])?.to_ascii_lowercase();
-    let hay_raw = to_text(&args[1])?;
-    let hay = hay_raw.to_ascii_lowercase();
+    // Case-insensitive under Unicode simple case folding (`SEARCH("ä","Ä")`
+    // and `SEARCH("ς","Σ")` match), one character per character so
+    // positions are unchanged.
+    let fold = crate::builtins::utils::simple_fold_chars;
+    let needle = fold(&to_text(&args[0])?);
+    let hay = fold(&to_text(&args[1])?);
     let start = if args.len() == 3 {
         let n = number_like(&args[2])?;
         if n < 1 {
@@ -504,22 +507,7 @@ impl Function for ExactFn {
 }
 
 fn number_like<'a, 'b>(a: &ArgumentHandle<'a, 'b>) -> Result<i64, ExcelError> {
-    let v = scalar_like_value(a)?;
-    Ok(match v {
-        LiteralValue::Int(i) => i,
-        LiteralValue::Number(f) => f as i64,
-        LiteralValue::Text(t) => t.parse::<i64>().unwrap_or(0),
-        LiteralValue::Boolean(b) => {
-            if b {
-                1
-            } else {
-                0
-            }
-        }
-        LiteralValue::Empty => 0,
-        LiteralValue::Error(e) => return Err(e),
-        other => other.to_string().parse::<i64>().unwrap_or(0),
-    })
+    super::text_count_arg(scalar_like_value(a)?)
 }
 
 pub fn register_builtins() {

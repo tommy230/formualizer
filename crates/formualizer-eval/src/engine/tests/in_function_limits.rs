@@ -2379,10 +2379,14 @@ fn delimiter_search_charges_scans_in_both_modes() {
 
 #[test]
 fn delimiter_search_observes_deadlines_and_cancellation() {
-    for mode in [0, 1] {
+    // The last instance in either direction walks every match, forward and
+    // from the end (a negative instance scans backwards and stops early
+    // otherwise).
+    for (mode, instance) in [(0, -16383), (1, -16383), (0, 16383), (1, 16383)] {
         // Many short matches force the next-match cache to advance on
         // each step. The arrays are cheap enough to reach the scan itself.
-        let formula = format!(r#"=TEXTAFTER(REPT("xa",16383),IF(SEQUENCE(20000),"a"),-1,{mode})"#);
+        let formula =
+            format!(r#"=TEXTAFTER(REPT("xa",16383),IF(SEQUENCE(20000),"a"),{instance},{mode})"#);
         let mut engine = engine_with(deadline(Duration::from_millis(150)), &formula);
         let started = Instant::now();
         let error = engine.evaluate_all().expect_err("deadline");

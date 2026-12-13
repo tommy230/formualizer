@@ -698,6 +698,17 @@ fn simple_case_key(text: &str) -> String {
     text.to_lowercase().chars().map(fold_char).collect()
 }
 
+/// `text` under Unicode simple case folding, one character per character:
+/// `σ`, `ς` and `Σ` share a key, as do `ä` and `Ä`, while `ß` stays apart
+/// from `ss`. Character positions in the key are positions in `text`, which
+/// is what SEARCH needs.
+pub(crate) fn simple_fold_chars(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_uppercase();
+    }
+    text.chars().map(fold_char).collect()
+}
+
 /// A lowered character's key: the least member of its simple folding class.
 fn fold_char(ch: char) -> char {
     use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};

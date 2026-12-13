@@ -110,7 +110,7 @@ pub struct UnicharFn;
 ///
 /// # Remarks
 /// - Input is truncated to an integer code point.
-/// - Code point `0`, surrogate range, and values above `0x10FFFF` return `#VALUE!`.
+/// - Code point `0` and values above `0x10FFFF` return `#VALUE!`; surrogate code points (`0xD800..=0xDFFF`) return `#N/A`.
 /// - Errors are propagated unchanged.
 /// - Non-numeric inputs are coerced with numeric coercion rules.
 ///
@@ -135,7 +135,7 @@ pub struct UnicharFn;
 ///   - CODE
 /// faq:
 ///   - q: "Which code points are invalid?"
-///     a: "0, surrogate values, and anything above 0x10FFFF return #VALUE!."
+///     a: "0 and anything above 0x10FFFF return #VALUE!; surrogate code points return #N/A."
 /// ```
 /// [formualizer-docgen:schema:start]
 /// Name: UNICHAR
@@ -171,8 +171,12 @@ impl Function for UnicharFn {
 
         let code = n.trunc() as u32;
 
-        // Valid Unicode range (excluding surrogates)
-        if code == 0 || (0xD800..=0xDFFF).contains(&code) || code > 0x10FFFF {
+        // Excel: "If Unicode numbers are partial surrogates and data types are
+        // not valid, UNICHAR returns the #N/A error value."
+        if (0xD800..=0xDFFF).contains(&code) {
+            return Ok(CalcValue::Scalar(LiteralValue::Error(ExcelError::new_na())));
+        }
+        if code == 0 || code > 0x10FFFF {
             return Ok(CalcValue::Scalar(LiteralValue::Error(
                 ExcelError::new_value(),
             )));
@@ -348,6 +352,14 @@ fn eval_text_delimiter<'a, 'b, F: Function + ?Sized>(
     }
 
     let from_end = instance < 0;
+    // An instance beyond the text's length can never match: Excel reports
+    // that as #VALUE!, not as "not found" (#N/A / if_not_found).
+    if !delimiters.is_empty()
+        && !text.is_empty()
+        && instance.unsigned_abs() > text.chars().count() as u64
+    {
+        return Err(ExcelError::new_value());
+    }
     let nth = usize::try_from(instance.unsigned_abs() - 1).unwrap_or(usize::MAX);
     let edge = (match_end == 1.0).then_some({
         if from_end {
@@ -370,32 +382,37 @@ fn eval_text_delimiter<'a, 'b, F: Function + ?Sized>(
         }
         let mut count = 0;
         let mut found = None;
-        let mut reverse = std::collections::VecDeque::new();
-        super::array_text::visit_matches(
-            &text,
-            &delimiters,
-            match_mode == 1.0,
-            &mut poll,
-            |start, end| {
-                if from_end {
-                    // Retain only the requested suffix. Avoid nth + 1 overflow.
-                    if reverse.len() > nth {
-                        reverse.pop_front();
-                    }
-                    reverse.push_back((start, end));
-                } else if count == nth {
-                    found = Some((start, end));
-                    return false;
-                }
-                count += 1;
-                true
-            },
-        )?;
+        let visit = |start, end| {
+            if count == nth {
+                found = Some((start, end));
+                return false;
+            }
+            count += 1;
+            true
+        };
+        // A negative instance counts matches scanned from the end, so
+        // overlapping candidates resolve towards the end:
+        // `TEXTAFTER("aaa","aa",-1)` is "" (the match at 1), not "a", and
+        // the same holds case-insensitively for any text
+        // (`TEXTAFTER("éAAA","aa",-1,1)` is "").
         if from_end {
-            reverse.into_iter().rev().chain(edge).nth(nth)
+            super::array_text::visit_matches_rev(
+                &text,
+                &delimiters,
+                match_mode == 1.0,
+                &mut poll,
+                visit,
+            )?;
         } else {
-            found.or(if count == nth { edge } else { None })
+            super::array_text::visit_matches(
+                &text,
+                &delimiters,
+                match_mode == 1.0,
+                &mut poll,
+                visit,
+            )?;
         }
+        found.or(if count == nth { edge } else { None })
     };
 
     match position {
