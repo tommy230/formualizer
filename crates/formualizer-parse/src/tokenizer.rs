@@ -261,15 +261,16 @@ impl Token {
 
     pub fn get_precedence(&self) -> Option<(u8, Associativity)> {
         // For a prefix operator, use the 'u' key.
-        let op = if self.token_type == TokenType::OpPrefix {
-            "u"
-        } else {
-            self.value.as_str()
+        let op = match self.token_type {
+            TokenType::OpPrefix if self.value == "@" => "@",
+            TokenType::OpPrefix => "u",
+            _ => self.value.as_str(),
         };
 
         // Higher number => tighter binding.
         // Excel precedence (high to low, simplified):
         //   reference ops (:
+        //   prefix @ (implicit intersection: `@A1:A8%` is `(@A1:A8)%`)
         //   postfix %
         //   prefix unary +/- (binds tighter than ^)
         //   exponent ^ (left-assoc, as in Excel: 2^3^2 = (2^3)^2)
@@ -278,10 +279,11 @@ impl Token {
         //   &
         //   comparisons
         match op {
-            "#" => Some((11, Associativity::Left)),
-            ":" => Some((10, Associativity::Left)),
-            " " => Some((9, Associativity::Left)),
-            "," => Some((8, Associativity::Left)),
+            "#" => Some((12, Associativity::Left)),
+            ":" => Some((11, Associativity::Left)),
+            " " => Some((10, Associativity::Left)),
+            "," => Some((9, Associativity::Left)),
+            "@" => Some((8, Associativity::Right)),
             "%" => Some((7, Associativity::Left)),
             "u" => Some((6, Associativity::Right)),
             "^" => Some((5, Associativity::Left)),

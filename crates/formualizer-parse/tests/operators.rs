@@ -88,3 +88,37 @@ fn operators_preserve_spelling_and_string_hashes() {
         assert!(UnaryOperator::try_from(text).is_err());
     }
 }
+
+#[test]
+fn implicit_intersection_binds_tighter_than_percent() {
+    use formualizer_parse::parser::{ASTNodeType, parse};
+    use formualizer_parse::pretty::canonical_formula;
+    // Excel reads `@A1:A8%` as the percentage of the intersected cell.
+    for text in ["=@(C1:C8)%", "=@C1:C8%", "=SUM(@(C1:C8)%)"] {
+        let ast = parse(text).unwrap();
+        let ast = match &ast.node_type {
+            ASTNodeType::Function { args, .. } => args[0].clone(),
+            _ => ast,
+        };
+        let ASTNodeType::UnaryOp { op, expr } = &ast.node_type else {
+            panic!("{text}: {ast:?}");
+        };
+        assert_eq!(op.as_str(), "%", "{text}");
+        assert!(
+            matches!(&expr.node_type, ASTNodeType::UnaryOp { op, .. } if op.as_str() == "@"),
+            "{text}: {expr:?}"
+        );
+    }
+    // a prefix sign still sits below `%`
+    let ast = parse("=-A1%").unwrap();
+    assert!(matches!(&ast.node_type, ASTNodeType::UnaryOp { op, .. } if op.as_str() == "-"));
+    // both shapes round-trip through the canonical printer
+    for text in ["=@(C1:C8)%", "=@(C1:C8%)", "=-A1%", "=@A1:A8"] {
+        let canon = canonical_formula(&parse(text).unwrap());
+        assert_eq!(
+            parse(&canon).unwrap().fingerprint(),
+            parse(text).unwrap().fingerprint(),
+            "{text} -> {canon}"
+        );
+    }
+}
