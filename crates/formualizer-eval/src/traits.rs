@@ -544,6 +544,11 @@ impl<'a, 'b> ArgumentHandle<'a, 'b> {
         self.interp.context.date_system()
     }
 
+    /// Locale in force for the evaluation this argument belongs to.
+    pub(crate) fn locale(&self) -> crate::locale::Locale {
+        self.interp.context.locale()
+    }
+
     /// Returns whether this handle represents an explicitly omitted argument slot.
     ///
     /// This is false for absent arguments, explicit empty text, and blank references.

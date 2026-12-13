@@ -31,6 +31,11 @@ use formualizer_macros::func_caps;
 
 mod legacy;
 mod regression;
+mod scaling;
+#[cfg(test)]
+mod tests_median_stdev;
+
+use scaling::{mul_pow2, scaled_sum_sq_dev};
 
 pub(crate) fn scalar_like_value(arg: &ArgumentHandle<'_, '_>) -> Result<LiteralValue, ExcelError> {
     Ok(match arg.value()? {
@@ -43,12 +48,30 @@ pub(crate) fn scalar_like_value(arg: &ArgumentHandle<'_, '_>) -> Result<LiteralV
     })
 }
 
-/// Collect numeric inputs applying Excel statistical semantics:
+/// Collect the `number1, number2, ...` arguments of a statistical function
+/// (MEDIAN, STDEV.S, VAR.P, MODE, ...):
 /// - Range references: include only numeric cells; skip text, logical, blank. Errors propagate.
-/// - Direct scalar arguments: attempt numeric coercion (so TRUE/FALSE, numeric text are included if
-///   coerce_num succeeds). Non-numeric text is ignored (Excel would treat a direct non-numeric text
-///   argument as #VALUE! in some contexts; covered by TODO for finer parity).
+/// - Direct scalar arguments: TRUE/FALSE coerce; text coerces as an arithmetic operand (numeric
+///   text, then date/time text as a serial in the workbook's date system) and is #VALUE! otherwise,
+///   as in Excel (`=MEDIAN(1,"abc")` and `=STDEV.S(1,"abc")` are #VALUE!; text inside ranges stays
+///   ignored).
 fn collect_numeric_stats(args: &[ArgumentHandle]) -> Result<Vec<f64>, ExcelError> {
+    collect_numeric(args, true)
+}
+
+/// Collect an `array` / `ref` parameter (LARGE, SMALL, RANK.*, PERCENTILE.*,
+/// QUARTILE.*, PERCENTRANK.*, FREQUENCY, TRIMMEAN, T.TEST, ...). Same as
+/// [`collect_numeric_stats`] except that a direct scalar text argument that is
+/// not a number is skipped rather than #VALUE!, as it was before direct text
+/// became #VALUE! for number lists: `LARGE("abc",1)` stays #NUM! (no data).
+fn collect_numeric_array(args: &[ArgumentHandle]) -> Result<Vec<f64>, ExcelError> {
+    collect_numeric(args, false)
+}
+
+fn collect_numeric(
+    args: &[ArgumentHandle],
+    direct_text_is_operand: bool,
+) -> Result<Vec<f64>, ExcelError> {
     let mut out = Vec::new();
     for a in args {
         // Special-case: inline array literal argument should be treated like a list of direct scalar
@@ -97,6 +120,13 @@ fn collect_numeric_stats(args: &[ArgumentHandle]) -> Result<Vec<f64>, ExcelError
             let v = scalar_like_value(a)?;
             match v {
                 LiteralValue::Error(e) => return Err(e),
+                LiteralValue::Text(_) if direct_text_is_operand => {
+                    out.push(crate::coercion::to_arithmetic_number_with_locale(
+                        &v,
+                        &a.locale(),
+                        a.date_system(),
+                    )?)
+                }
                 other => {
                     if let Ok(n) = coerce_num(&other) {
                         out.push(n);
@@ -219,7 +249,24 @@ pub(crate) fn median(nums: &mut [f64]) -> Result<f64, ExcelError> {
         Ok(nth_smallest(nums, mid))
     } else {
         let (lo, hi) = adjacent_smallest(nums, mid - 1);
-        Ok((lo + hi) / 2.0)
+        midpoint(lo, hi)
+    }
+}
+
+/// `(lo + hi) / 2`, falling back to `lo / 2 + hi / 2` when the sum overflows
+/// (`MEDIAN(1E308,1E308)` is 1E308, never inf). A midpoint that underflows
+/// from below (`(-5E-324 + 0) / 2`) rounds to `-0.0`; `+ 0.0` clears the sign
+/// (Excel has no negative zero) and leaves every other finite value unchanged.
+fn midpoint(lo: f64, hi: f64) -> Result<f64, ExcelError> {
+    let v = (lo + hi) / 2.0;
+    if v.is_finite() {
+        return Ok(v + 0.0);
+    }
+    let v = lo / 2.0 + hi / 2.0;
+    if v.is_finite() {
+        Ok(v + 0.0)
+    } else {
+        Err(ExcelError::new_num())
     }
 }
 
@@ -320,7 +367,7 @@ impl Function for RankEqFn {
         } else {
             0.0
         };
-        let nums = collect_numeric_stats(&args[1..2])?; // only one ref range per Excel spec
+        let nums = collect_numeric_array(&args[1..2])?; // only one ref range per Excel spec
         if nums.is_empty() {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
                 ExcelError::new_na(),
@@ -440,7 +487,7 @@ impl Function for RankAvgFn {
         } else {
             0.0
         };
-        let nums = collect_numeric_stats(&args[1..2])?;
+        let nums = collect_numeric_array(&args[1..2])?;
         if nums.is_empty() {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
                 ExcelError::new_na(),
@@ -557,7 +604,7 @@ impl Function for LARGE {
                 ExcelError::new_num(),
             )));
         }
-        let mut nums = collect_numeric_stats(&args[..args.len() - 1])?;
+        let mut nums = collect_numeric_array(&args[..args.len() - 1])?;
         if nums.is_empty() || k as usize > nums.len() {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
                 ExcelError::new_num(),
@@ -658,7 +705,7 @@ impl Function for SMALL {
                 ExcelError::new_num(),
             )));
         }
-        let mut nums = collect_numeric_stats(&args[..args.len() - 1])?;
+        let mut nums = collect_numeric_array(&args[..args.len() - 1])?;
         if nums.is_empty() || k as usize > nums.len() {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
                 ExcelError::new_num(),
@@ -823,14 +870,13 @@ impl Function for StdevSample {
                 ExcelError::from_error_string("#DIV/0!"),
             )));
         }
-        let mean = nums.iter().sum::<f64>() / (n as f64);
-        let mut ss = 0.0;
-        for &v in &nums {
-            let d = v - mean;
-            ss += d * d;
-        }
-        Ok(crate::traits::CalcValue::Scalar(LiteralValue::Number(
+        // Power-of-two rescaled, mean-refined two-pass sum of squares: no
+        // overflow at 1E308 or underflow at 1E-300, and exactly 0 for
+        // identical values (0.1,0.1,0.1).
+        let (ss, e) = scaled_sum_sq_dev(&nums);
+        Ok(finite_number_or_num(mul_pow2(
             (ss / ((n - 1) as f64)).sqrt(),
+            e,
         )))
     }
 }
@@ -912,15 +958,11 @@ impl Function for StdevPop {
                 ExcelError::from_error_string("#DIV/0!"),
             )));
         }
-        let mean = nums.iter().sum::<f64>() / (n as f64);
-        let mut ss = 0.0;
-        for &v in &nums {
-            let d = v - mean;
-            ss += d * d;
-        }
-        Ok(crate::traits::CalcValue::Scalar(LiteralValue::Number(
-            (ss / (n as f64)).sqrt(),
-        )))
+        // Power-of-two rescaled, mean-refined two-pass sum of squares: no
+        // overflow at 1E308 or underflow at 1E-300, and exactly 0 for
+        // identical values (0.1,0.1,0.1).
+        let (ss, e) = scaled_sum_sq_dev(&nums);
+        Ok(finite_number_or_num(mul_pow2((ss / (n as f64)).sqrt(), e)))
     }
 }
 
@@ -1001,14 +1043,13 @@ impl Function for VarSample {
                 ExcelError::from_error_string("#DIV/0!"),
             )));
         }
-        let mean = nums.iter().sum::<f64>() / (n as f64);
-        let mut ss = 0.0;
-        for &v in &nums {
-            let d = v - mean;
-            ss += d * d;
-        }
-        Ok(crate::traits::CalcValue::Scalar(LiteralValue::Number(
-            ss / ((n - 1) as f64),
+        // Power-of-two rescaled, mean-refined two-pass sum of squares: no
+        // overflow at 1E308 or underflow at 1E-300, and exactly 0 for
+        // identical values (0.1,0.1,0.1).
+        let (ss, e) = scaled_sum_sq_dev(&nums);
+        Ok(finite_number_or_num(mul_pow2(
+            mul_pow2(ss / ((n - 1) as f64), e),
+            e,
         )))
     }
 }
@@ -1090,14 +1131,13 @@ impl Function for VarPop {
                 ExcelError::from_error_string("#DIV/0!"),
             )));
         }
-        let mean = nums.iter().sum::<f64>() / (n as f64);
-        let mut ss = 0.0;
-        for &v in &nums {
-            let d = v - mean;
-            ss += d * d;
-        }
-        Ok(crate::traits::CalcValue::Scalar(LiteralValue::Number(
-            ss / (n as f64),
+        // Power-of-two rescaled, mean-refined two-pass sum of squares: no
+        // overflow at 1E308 or underflow at 1E-300, and exactly 0 for
+        // identical values (0.1,0.1,0.1).
+        let (ss, e) = scaled_sum_sq_dev(&nums);
+        Ok(finite_number_or_num(mul_pow2(
+            mul_pow2(ss / (n as f64), e),
+            e,
         )))
     }
 }
@@ -1404,7 +1444,7 @@ impl Function for PercentileInc {
                 )));
             }
         };
-        let mut nums = collect_numeric_stats(&args[..args.len() - 1])?;
+        let mut nums = collect_numeric_array(&args[..args.len() - 1])?;
         if nums.is_empty() {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
                 ExcelError::new_num(),
@@ -1500,7 +1540,7 @@ impl Function for PercentileExc {
                 )));
             }
         };
-        let mut nums = collect_numeric_stats(&args[..args.len() - 1])?;
+        let mut nums = collect_numeric_array(&args[..args.len() - 1])?;
         if nums.is_empty() {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
                 ExcelError::new_num(),
@@ -1605,7 +1645,7 @@ impl Function for QuartileInc {
                 ExcelError::new_num(),
             )));
         }
-        let mut nums = collect_numeric_stats(&args[..args.len() - 1])?;
+        let mut nums = collect_numeric_array(&args[..args.len() - 1])?;
         if nums.is_empty() {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
                 ExcelError::new_num(),
@@ -1730,7 +1770,7 @@ impl Function for QuartileExc {
                 ExcelError::new_num(),
             )));
         }
-        let mut nums = collect_numeric_stats(&args[..args.len() - 1])?;
+        let mut nums = collect_numeric_array(&args[..args.len() - 1])?;
         if nums.len() < 2 {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
                 ExcelError::new_num(),
@@ -2484,7 +2524,7 @@ impl Function for TrimmeanFn {
         args: &'c [ArgumentHandle<'a, 'b>],
         _ctx: &dyn FunctionContext<'b>,
     ) -> Result<crate::traits::CalcValue<'b>, ExcelError> {
-        let mut nums = collect_numeric_stats(&args[0..1])?;
+        let mut nums = collect_numeric_array(&args[0..1])?;
         if nums.is_empty() {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
                 ExcelError::new_num(),
@@ -6871,7 +6911,7 @@ impl Function for ZTestFn {
         _ctx: &dyn FunctionContext<'b>,
     ) -> Result<crate::traits::CalcValue<'b>, ExcelError> {
         // Collect numeric values from the array argument
-        let data = collect_numeric_stats(&args[0..1])?;
+        let data = collect_numeric_array(&args[0..1])?;
 
         if data.is_empty() {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
@@ -7208,7 +7248,7 @@ impl Function for PercentRankIncFn {
         };
 
         // Collect and sort the data array
-        let mut nums = collect_numeric_stats(&args[0..1])?;
+        let mut nums = collect_numeric_array(&args[0..1])?;
         if nums.is_empty() {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
                 ExcelError::new_num(),
@@ -7357,7 +7397,7 @@ impl Function for PercentRankExcFn {
         };
 
         // Collect and sort the data array
-        let mut nums = collect_numeric_stats(&args[0..1])?;
+        let mut nums = collect_numeric_array(&args[0..1])?;
         if nums.is_empty() {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
                 ExcelError::new_num(),
@@ -7481,10 +7521,10 @@ impl Function for FrequencyFn {
         }
 
         // Collect data array
-        let data = collect_numeric_stats(&args[0..1])?;
+        let data = collect_numeric_array(&args[0..1])?;
 
         // Collect bins array
-        let mut bins = collect_numeric_stats(&args[1..2])?;
+        let mut bins = collect_numeric_array(&args[1..2])?;
 
         // Handle empty bins - return single count of all data
         if bins.is_empty() {
@@ -7766,8 +7806,8 @@ impl Function for TTestFn {
         args: &'c [ArgumentHandle<'a, 'b>],
         _ctx: &dyn FunctionContext<'b>,
     ) -> Result<crate::traits::CalcValue<'b>, ExcelError> {
-        let array1 = collect_numeric_stats(&args[0..1])?;
-        let array2 = collect_numeric_stats(&args[1..2])?;
+        let array1 = collect_numeric_array(&args[0..1])?;
+        let array2 = collect_numeric_array(&args[1..2])?;
         let tails = coerce_num(&scalar_like_value(&args[2])?)? as i32;
         let test_type = coerce_num(&scalar_like_value(&args[3])?)? as i32;
 
@@ -7950,8 +7990,8 @@ impl Function for FTestFn {
         args: &'c [ArgumentHandle<'a, 'b>],
         _ctx: &dyn FunctionContext<'b>,
     ) -> Result<crate::traits::CalcValue<'b>, ExcelError> {
-        let array1 = collect_numeric_stats(&args[0..1])?;
-        let array2 = collect_numeric_stats(&args[1..2])?;
+        let array1 = collect_numeric_array(&args[0..1])?;
+        let array2 = collect_numeric_array(&args[1..2])?;
 
         let n1 = array1.len();
         let n2 = array2.len();
@@ -8070,8 +8110,8 @@ impl Function for ChisqTestFn {
         args: &'c [ArgumentHandle<'a, 'b>],
         _ctx: &dyn FunctionContext<'b>,
     ) -> Result<crate::traits::CalcValue<'b>, ExcelError> {
-        let actual = collect_numeric_stats(&args[0..1])?;
-        let expected = collect_numeric_stats(&args[1..2])?;
+        let actual = collect_numeric_array(&args[0..1])?;
+        let expected = collect_numeric_array(&args[1..2])?;
 
         // Retain the input geometry: flattening numeric cells loses the table's
         // degrees of freedom and can make differently shaped inputs look equal.
