@@ -1,7 +1,8 @@
 //! NPV variadic-argument semantics (#293).
 //!
 //! Oracle: LibreOffice 24.2.7 headless recalculation (`oracle: lo-verified`), except logical
-//! values in references, where the tests follow Microsoft's documented Excel behavior.
+//! values in references and `NPV(-1, ...)`, where the tests follow Excel: Excel answers
+//! `#DIV/0!` at rate -1, while LibreOffice 24.2.7 answers `#NUM!`.
 use crate::engine::{Engine, EvalConfig};
 use crate::test_workbook::TestWorkbook;
 use formualizer_common::{ExcelErrorKind, LiteralValue};
@@ -143,7 +144,9 @@ fn npv_variadic_oracle_table() {
         ("=NPV(A1,F1:F4)", ExcelErrorKind::Div),
         ("=NPV(A1,{-100,1/0,60})", ExcelErrorKind::Div),
         ("=NPV(A1,{-100,\"n/a\",60})", ExcelErrorKind::Value),
-        ("=NPV(-1,B1:B4)", ExcelErrorKind::Num),
+        // Every flow is divided by (1 + rate)^k = 0: Excel answers #DIV/0!
+        // (LibreOffice 24.2.7 answers #NUM!; this row follows Excel).
+        ("=NPV(-1,B1:B4)", ExcelErrorKind::Div),
         ("=NPV(\"\",B1:B4)", ExcelErrorKind::Value),
     ] {
         assert_error(formula, expected);

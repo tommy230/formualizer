@@ -62,9 +62,11 @@ fn mirr_charges_work_for_ignored_cells() {
 fn periodic_and_dated_returns_have_distinct_convergence() {
     let cashflows = [-2200.0, -180.0, -140.0, -90.0, -40.0, 10.0];
     let dates = [0.0, 365.0, 730.0, 1096.0, 1461.0, 1826.0];
-    assert_eq!(
-        irr_solve(&cashflows, 0.1, None).unwrap_err().kind,
-        ExcelErrorKind::Num
+    // Newton from 0.1 leaves the domain; the bracketing Brent fallback still
+    // finds the root.
+    close(
+        irr_solve(&cashflows, 0.1, None).unwrap(),
+        -0.8358845875019987,
     );
     close(
         irr_solve(&cashflows, -0.83, None).unwrap(),
@@ -519,6 +521,83 @@ fn irr_mirr_propagate_error_cells() {
         match eval_cash_flow_formula(formula) {
             LiteralValue::Error(e) => assert_eq!(e.kind, ExcelErrorKind::Na, "{formula}"),
             other => panic!("{formula}: expected #N/A, got {other:?}"),
+        }
+    }
+}
+
+/// Evaluate `formula` with `A1:A5 = -1000, 200, 300, 400, 500` and
+/// `B1:B11 = i * 1.25 - 7 + 0.1` (i = 1..10), then `"txt"`.
+fn eval_irr_npv_fv_formula(formula: &str) -> LiteralValue {
+    use formualizer_parse::parser::parse;
+    crate::builtins::load_builtins();
+    let mut wb = TestWorkbook::new();
+    for (i, v) in [-1000.0, 200.0, 300.0, 400.0, 500.0]
+        .into_iter()
+        .enumerate()
+    {
+        wb = wb.with_cell_a1("Sheet1", format!("A{}", i + 1), LiteralValue::Number(v));
+    }
+    for i in 1..=10u32 {
+        let v = f64::from(i) * 1.25 - 7.0 + 0.1;
+        wb = wb.with_cell_a1("Sheet1", format!("B{i}"), LiteralValue::Number(v));
+    }
+    wb = wb.with_cell_a1("Sheet1", "B11", LiteralValue::Text("txt".into()));
+    match wb.interpreter().evaluate_ast(&parse(formula).unwrap()) {
+        Ok(value) => value.into_literal(),
+        Err(error) => LiteralValue::Error(error),
+    }
+}
+
+#[test]
+fn irr_newton_then_brent_is_bit_reproducible() {
+    for (formula, expected) in [
+        ("=IRR(A1:A5,0.5)", 0.1282572690016739_f64),
+        ("=IRR(A1:A5,3.5)", 0.12825726900170092),
+        ("=IRR(B1:B11)", -0.0024213302466800177),
+    ] {
+        match eval_irr_npv_fv_formula(formula) {
+            LiteralValue::Number(n) => {
+                assert_eq!(n.to_bits(), expected.to_bits(), "{formula}: {n}")
+            }
+            other => panic!("{formula}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn irr_npv_fv_error_edges() {
+    for (formula, kind) in [
+        // A single number is a one-entry series.
+        ("=IRR(5)", ExcelErrorKind::Num),
+        ("=IRR(\"x\")", ExcelErrorKind::Value),
+        ("=IRR(#N/A)", ExcelErrorKind::Na),
+        // Every flow is divided by (1 + rate)^k = 0.
+        ("=NPV(-1,1,2)", ExcelErrorKind::Div),
+        ("=NPV(-1,A1:A5)", ExcelErrorKind::Div),
+        // (1 + rate)^nper overflows: -0 * inf is NaN.
+        ("=FV(10,1000,-100)", ExcelErrorKind::Num),
+    ] {
+        match eval_irr_npv_fv_formula(formula) {
+            LiteralValue::Error(e) => assert_eq!(e.kind, kind, "{formula}"),
+            other => panic!("{formula}: expected {kind:?}, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn irr_tiny_cash_flows_are_scale_invariant() {
+    // Without normalization the derivative falls below the absolute
+    // threshold and NPV products underflow, so the solver gave up with #NUM!.
+    for (formula, expected) in [
+        ("=IRR({-1E-200,1.25E-200})", 0.25_f64),
+        ("=IRR({-1E+200,1.25E+200})", 0.25),
+        ("=IRR({-1,1.25})", 0.25),
+    ] {
+        match eval_irr_npv_fv_formula(formula) {
+            LiteralValue::Number(n) => {
+                assert!((n - expected).abs() <= 1e-12, "{formula}: {n}")
+            }
+            other => panic!("{formula}: {other:?}"),
         }
     }
 }
