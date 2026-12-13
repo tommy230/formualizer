@@ -43,6 +43,54 @@ pub(crate) fn scalar_like_value(arg: &ArgumentHandle<'_, '_>) -> Result<LiteralV
     })
 }
 
+/// The `cumulative` flag of a distribution function. Excel converts the
+/// text `"TRUE"` / `"FALSE"` (any case) to the logical it names, as for any
+/// logical argument: `NORM.DIST(1,0,1,"true")` is the CDF. Anything else
+/// coerces as a number (nonzero is TRUE).
+pub(crate) fn cumulative_flag(arg: &ArgumentHandle<'_, '_>) -> Result<bool, ExcelError> {
+    let v = scalar_like_value(arg)?;
+    if let LiteralValue::Text(t) = &v {
+        if t.eq_ignore_ascii_case("TRUE") {
+            return Ok(true);
+        }
+        if t.eq_ignore_ascii_case("FALSE") {
+            return Ok(false);
+        }
+    }
+    Ok(coerce_num(&v)? != 0.0)
+}
+
+/// The validation schema of a distribution function: its documented schema
+/// with the `cumulative` flag at `flag` accepting any value, so `"TRUE"` /
+/// `"FALSE"` text reaches [`cumulative_flag`] instead of failing number
+/// validation. `arg_schema()` (and so the generated reference) keeps the flag
+/// as the number it was declared.
+fn cumulative_validation_schema(schema: &[ArgSchema], flag: usize) -> Vec<ArgSchema> {
+    let mut schema = schema.to_vec();
+    let any = ArgSchema::any();
+    schema[flag].kinds = any.kinds;
+    schema[flag].coercion = any.coercion;
+    schema
+}
+
+/// `Function::dispatch` for a distribution function whose `cumulative` flag
+/// is argument `$flag`: validate with [`cumulative_validation_schema`].
+macro_rules! cumulative_text_dispatch {
+    ($ty:ident, $flag:expr) => {
+        fn dispatch<'a, 'b, 'c>(
+            &self,
+            args: &'c [ArgumentHandle<'a, 'b>],
+            ctx: &dyn FunctionContext<'b>,
+        ) -> Result<crate::traits::CalcValue<'b>, ExcelError> {
+            static VALIDATION: std::sync::LazyLock<Vec<ArgSchema>> =
+                std::sync::LazyLock::new(|| {
+                    cumulative_validation_schema(<$ty as Function>::arg_schema(&$ty), $flag)
+                });
+            crate::function::dispatch_with_schema(self, args, ctx, Some(&VALIDATION[..]))
+        }
+    };
+}
+
 /// Collect numeric inputs applying Excel statistical semantics:
 /// - Range references: include only numeric cells; skip text, logical, blank. Errors propagate.
 /// - Direct scalar arguments: attempt numeric coercion (so TRUE/FALSE, numeric text are included if
@@ -3177,6 +3225,7 @@ pub struct NormSDistFn;
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for NormSDistFn {
+    cumulative_text_dispatch!(NormSDistFn, 1);
     func_caps!(PURE, ELEMENTWISE);
     fn name(&self) -> &'static str {
         "NORM.S.DIST"
@@ -3200,7 +3249,7 @@ impl Function for NormSDistFn {
         _ctx: &dyn FunctionContext<'b>,
     ) -> Result<crate::traits::CalcValue<'b>, ExcelError> {
         let z = coerce_num(&scalar_like_value(&args[0])?)?;
-        let cumulative = coerce_num(&scalar_like_value(&args[1])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[1])?;
 
         let result = if cumulative {
             std_norm_cdf(z)
@@ -3341,6 +3390,7 @@ pub struct NormDistFn;
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for NormDistFn {
+    cumulative_text_dispatch!(NormDistFn, 3);
     func_caps!(PURE, ELEMENTWISE);
     fn name(&self) -> &'static str {
         "NORM.DIST"
@@ -3371,7 +3421,7 @@ impl Function for NormDistFn {
         let x = coerce_num(&scalar_like_value(&args[0])?)?;
         let mean = coerce_num(&scalar_like_value(&args[1])?)?;
         let std_dev = coerce_num(&scalar_like_value(&args[2])?)?;
-        let cumulative = coerce_num(&scalar_like_value(&args[3])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[3])?;
 
         if std_dev <= 0.0 {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
@@ -3508,6 +3558,7 @@ pub struct LognormDistFn;
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for LognormDistFn {
+    cumulative_text_dispatch!(LognormDistFn, 3);
     func_caps!(PURE, ELEMENTWISE);
     fn name(&self) -> &'static str {
         "LOGNORM.DIST"
@@ -3535,7 +3586,7 @@ impl Function for LognormDistFn {
         let x = coerce_num(&scalar_like_value(&args[0])?)?;
         let mean = coerce_num(&scalar_like_value(&args[1])?)?;
         let std_dev = coerce_num(&scalar_like_value(&args[2])?)?;
-        let cumulative = coerce_num(&scalar_like_value(&args[3])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[3])?;
 
         if x <= 0.0 || std_dev <= 0.0 {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
@@ -4150,6 +4201,7 @@ pub struct TDistFn;
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for TDistFn {
+    cumulative_text_dispatch!(TDistFn, 2);
     func_caps!(PURE, ELEMENTWISE);
     fn name(&self) -> &'static str {
         "T.DIST"
@@ -4175,7 +4227,7 @@ impl Function for TDistFn {
     ) -> Result<crate::traits::CalcValue<'b>, ExcelError> {
         let x = coerce_num(&scalar_like_value(&args[0])?)?;
         let df = coerce_num(&scalar_like_value(&args[1])?)?;
-        let cumulative = coerce_num(&scalar_like_value(&args[2])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[2])?;
 
         if df < 1.0 {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
@@ -4308,6 +4360,7 @@ pub struct ChisqDistFn;
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for ChisqDistFn {
+    cumulative_text_dispatch!(ChisqDistFn, 2);
     func_caps!(PURE, ELEMENTWISE);
     fn name(&self) -> &'static str {
         "CHISQ.DIST"
@@ -4333,7 +4386,7 @@ impl Function for ChisqDistFn {
     ) -> Result<crate::traits::CalcValue<'b>, ExcelError> {
         let x = coerce_num(&scalar_like_value(&args[0])?)?;
         let df = coerce_num(&scalar_like_value(&args[1])?)?;
-        let cumulative = coerce_num(&scalar_like_value(&args[2])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[2])?;
 
         if df < 1.0 || x < 0.0 {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
@@ -4466,6 +4519,7 @@ pub struct FDistFn;
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for FDistFn {
+    cumulative_text_dispatch!(FDistFn, 3);
     func_caps!(PURE, ELEMENTWISE);
     fn name(&self) -> &'static str {
         "F.DIST"
@@ -4493,7 +4547,7 @@ impl Function for FDistFn {
         let x = coerce_num(&scalar_like_value(&args[0])?)?;
         let d1 = coerce_num(&scalar_like_value(&args[1])?)?;
         let d2 = coerce_num(&scalar_like_value(&args[2])?)?;
-        let cumulative = coerce_num(&scalar_like_value(&args[3])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[3])?;
 
         if d1 < 1.0 || d2 < 1.0 || x < 0.0 {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
@@ -4774,6 +4828,7 @@ pub struct BinomDistFn;
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for BinomDistFn {
+    cumulative_text_dispatch!(BinomDistFn, 3);
     func_caps!(PURE, ELEMENTWISE);
     fn name(&self) -> &'static str {
         "BINOM.DIST"
@@ -4804,7 +4859,7 @@ impl Function for BinomDistFn {
         let k_raw = coerce_num(&scalar_like_value(&args[0])?)?;
         let n_raw = coerce_num(&scalar_like_value(&args[1])?)?;
         let p = coerce_num(&scalar_like_value(&args[2])?)?;
-        let cumulative = coerce_num(&scalar_like_value(&args[3])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[3])?;
 
         if !k_raw.is_finite()
             || !n_raw.is_finite()
@@ -4890,6 +4945,7 @@ pub struct PoissonDistFn;
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for PoissonDistFn {
+    cumulative_text_dispatch!(PoissonDistFn, 2);
     func_caps!(PURE, ELEMENTWISE);
     fn name(&self) -> &'static str {
         "POISSON.DIST"
@@ -4918,7 +4974,7 @@ impl Function for PoissonDistFn {
     ) -> Result<crate::traits::CalcValue<'b>, ExcelError> {
         let k_raw = coerce_num(&scalar_like_value(&args[0])?)?;
         let lambda = coerce_num(&scalar_like_value(&args[1])?)?;
-        let cumulative = coerce_num(&scalar_like_value(&args[2])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[2])?;
 
         if !k_raw.is_finite()
             || !lambda.is_finite()
@@ -4986,6 +5042,7 @@ pub struct ExponDistFn;
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for ExponDistFn {
+    cumulative_text_dispatch!(ExponDistFn, 2);
     func_caps!(PURE, ELEMENTWISE);
     fn name(&self) -> &'static str {
         "EXPON.DIST"
@@ -5014,7 +5071,7 @@ impl Function for ExponDistFn {
     ) -> Result<crate::traits::CalcValue<'b>, ExcelError> {
         let x = coerce_num(&scalar_like_value(&args[0])?)?;
         let lambda = coerce_num(&scalar_like_value(&args[1])?)?;
-        let cumulative = coerce_num(&scalar_like_value(&args[2])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[2])?;
 
         if x < 0.0 || lambda <= 0.0 {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
@@ -5073,6 +5130,7 @@ pub struct GammaDistFn;
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for GammaDistFn {
+    cumulative_text_dispatch!(GammaDistFn, 3);
     func_caps!(PURE, ELEMENTWISE);
     fn name(&self) -> &'static str {
         "GAMMA.DIST"
@@ -5103,7 +5161,7 @@ impl Function for GammaDistFn {
         let x = coerce_num(&scalar_like_value(&args[0])?)?;
         let alpha = coerce_num(&scalar_like_value(&args[1])?)?; // shape
         let beta = coerce_num(&scalar_like_value(&args[2])?)?; // scale
-        let cumulative = coerce_num(&scalar_like_value(&args[3])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[3])?;
 
         if !x.is_finite()
             || !alpha.is_finite()
@@ -5177,6 +5235,7 @@ pub struct WeibullDistFn;
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for WeibullDistFn {
+    cumulative_text_dispatch!(WeibullDistFn, 3);
     func_caps!(PURE, ELEMENTWISE);
     fn name(&self) -> &'static str {
         "WEIBULL.DIST"
@@ -5207,7 +5266,7 @@ impl Function for WeibullDistFn {
         let x = coerce_num(&scalar_like_value(&args[0])?)?;
         let alpha = coerce_num(&scalar_like_value(&args[1])?)?; // shape
         let beta = coerce_num(&scalar_like_value(&args[2])?)?; // scale
-        let cumulative = coerce_num(&scalar_like_value(&args[3])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[3])?;
 
         if x < 0.0 || alpha <= 0.0 || beta <= 0.0 {
             return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
@@ -5297,6 +5356,7 @@ pub struct BetaDistFn;
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for BetaDistFn {
+    cumulative_text_dispatch!(BetaDistFn, 3);
     func_caps!(PURE, ELEMENTWISE);
     fn name(&self) -> &'static str {
         "BETA.DIST"
@@ -5329,7 +5389,7 @@ impl Function for BetaDistFn {
         let x = coerce_num(&scalar_like_value(&args[0])?)?;
         let alpha = coerce_num(&scalar_like_value(&args[1])?)?;
         let beta_param = coerce_num(&scalar_like_value(&args[2])?)?;
-        let cumulative = coerce_num(&scalar_like_value(&args[3])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[3])?;
 
         // Optional bounds A and B (default 0 and 1)
         let a = if args.len() > 4 {
@@ -5436,6 +5496,7 @@ pub struct NegbinomDistFn;
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for NegbinomDistFn {
+    cumulative_text_dispatch!(NegbinomDistFn, 3);
     func_caps!(PURE, ELEMENTWISE);
     fn name(&self) -> &'static str {
         "NEGBINOM.DIST"
@@ -5463,7 +5524,7 @@ impl Function for NegbinomDistFn {
         let nf_raw = coerce_num(&scalar_like_value(&args[0])?)?; // number of failures
         let ns_raw = coerce_num(&scalar_like_value(&args[1])?)?; // number of successes
         let prob_s = coerce_num(&scalar_like_value(&args[2])?)?; // probability of success
-        let cumulative = coerce_num(&scalar_like_value(&args[3])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[3])?;
 
         if !nf_raw.is_finite()
             || !ns_raw.is_finite()
@@ -5541,6 +5602,7 @@ pub struct HypgeomDistFn;
 /// Caps: PURE, ELEMENTWISE
 /// [formualizer-docgen:schema:end]
 impl Function for HypgeomDistFn {
+    cumulative_text_dispatch!(HypgeomDistFn, 4);
     func_caps!(PURE, ELEMENTWISE);
     fn name(&self) -> &'static str {
         "HYPGEOM.DIST"
@@ -5570,7 +5632,7 @@ impl Function for HypgeomDistFn {
         let number_sample_raw = coerce_num(&scalar_like_value(&args[1])?)?; // sample size
         let population_s_raw = coerce_num(&scalar_like_value(&args[2])?)?; // successes in population
         let number_pop_raw = coerce_num(&scalar_like_value(&args[3])?)?; // population size
-        let cumulative = coerce_num(&scalar_like_value(&args[4])?)? != 0.0;
+        let cumulative = cumulative_flag(&args[4])?;
 
         if !sample_s_raw.is_finite()
             || !number_sample_raw.is_finite()

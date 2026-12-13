@@ -379,81 +379,99 @@ pub trait Function: Send + Sync + 'static {
         args: &'c [crate::traits::ArgumentHandle<'a, 'b>],
         ctx: &dyn crate::traits::FunctionContext<'b>,
     ) -> Result<crate::traits::CalcValue<'b>, ExcelError> {
-        // Short-circuit functions (IF/IFS/CHOOSE/SWITCH/AND/OR, ...) evaluate
-        // their arguments lazily inside `eval`; eagerly materializing every
-        // argument here would execute reads in untaken branches (defeating the
-        // documented short-circuit semantics) and double-evaluate taken ones.
-        // Their schemas are Any-kind with no per-arg coercion, so per-argument
-        // validation cannot fail; only the min-arity check is meaningful.
-        // (LET/LAMBDA already bypass validation via `dispatch` overrides for
-        // the same reason.)
-        if crate::external_callbacks::dispatch_metadata(self, FnCaps::empty, || self.caps())
-            .contains(FnCaps::SHORT_CIRCUIT)
-        {
-            if args.len()
-                < crate::external_callbacks::dispatch_metadata(self, || 0, || self.min_args())
-            {
-                return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
-                    ExcelError::new(formualizer_common::ExcelErrorKind::Value).with_message(
-                        format!(
-                            "Too few arguments: expected at least {}, got {}",
-                            crate::external_callbacks::dispatch_metadata(
-                                self,
-                                || 0,
-                                || self.min_args()
-                            ),
-                            args.len()
-                        ),
-                    ),
-                )));
-            }
-            return self
-                .eval(args, ctx)
-                .map(|result| self.apply_format_propagation(result));
-        }
-
-        // A scalar parameter handed several cells evaluates once per cell.
-        let caps =
-            crate::external_callbacks::dispatch_metadata(self, FnCaps::empty, || self.caps());
-        if caps.contains(FnCaps::ELEMENTWISE) {
-            let schema = crate::external_callbacks::dispatch_metadata(
-                self,
-                || &[] as &'static [ArgSchema],
-                || self.arg_schema(),
-            );
-            if let Some(result) = crate::lift::lift_scalar_arguments(self, caps, args, schema, ctx)
-            {
-                return result;
-            }
-        }
-
-        // Central argument validation (includes min-arity check)
-        {
-            use crate::args::{ValidationOptions, validate_and_prepare_inline};
-            let schema = crate::external_callbacks::dispatch_metadata(
-                self,
-                || &[] as &'static [ArgSchema],
-                || self.arg_schema(),
-            );
-            if let Err(e) = validate_and_prepare_inline(
-                args,
-                schema,
-                ValidationOptions {
-                    warn_only: false,
-                    min_args: crate::external_callbacks::dispatch_metadata(
-                        self,
-                        || 0,
-                        || self.min_args(),
-                    ),
-                },
-            ) {
-                return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(e)));
-            }
-        }
-
-        self.eval(args, ctx)
-            .map(|result| self.apply_format_propagation(result))
+        dispatch_with_schema(self, args, ctx, None)
     }
+}
+
+/// The body of [`Function::dispatch`]: array lifting, central argument
+/// validation, then `eval`. `validation_schema` replaces `arg_schema()` for
+/// lifting and validation only, so a builtin can accept an argument its
+/// documented schema does not (the distribution functions' `cumulative` flag
+/// takes `"TRUE"` text, yet stays documented as a number); `None` uses
+/// `arg_schema()`.
+pub(crate) fn dispatch_with_schema<'a, 'b, 'c, F: Function + ?Sized>(
+    function: &F,
+    args: &'c [crate::traits::ArgumentHandle<'a, 'b>],
+    ctx: &dyn crate::traits::FunctionContext<'b>,
+    validation_schema: Option<&'static [ArgSchema]>,
+) -> Result<crate::traits::CalcValue<'b>, ExcelError> {
+    // Short-circuit functions (IF/IFS/CHOOSE/SWITCH/AND/OR, ...) evaluate
+    // their arguments lazily inside `eval`; eagerly materializing every
+    // argument here would execute reads in untaken branches (defeating the
+    // documented short-circuit semantics) and double-evaluate taken ones.
+    // Their schemas are Any-kind with no per-arg coercion, so per-argument
+    // validation cannot fail; only the min-arity check is meaningful.
+    // (LET/LAMBDA already bypass validation via `dispatch` overrides for
+    // the same reason.)
+    if crate::external_callbacks::dispatch_metadata(function, FnCaps::empty, || function.caps())
+        .contains(FnCaps::SHORT_CIRCUIT)
+    {
+        if args.len()
+            < crate::external_callbacks::dispatch_metadata(function, || 0, || function.min_args())
+        {
+            return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
+                ExcelError::new(formualizer_common::ExcelErrorKind::Value).with_message(format!(
+                    "Too few arguments: expected at least {}, got {}",
+                    crate::external_callbacks::dispatch_metadata(
+                        function,
+                        || 0,
+                        || function.min_args()
+                    ),
+                    args.len()
+                )),
+            )));
+        }
+        return function
+            .eval(args, ctx)
+            .map(|result| function.apply_format_propagation(result));
+    }
+
+    // A scalar parameter handed several cells evaluates once per cell.
+    let caps =
+        crate::external_callbacks::dispatch_metadata(function, FnCaps::empty, || function.caps());
+    if caps.contains(FnCaps::ELEMENTWISE) {
+        let schema = validation_schema.unwrap_or_else(|| {
+            crate::external_callbacks::dispatch_metadata(
+                function,
+                || &[] as &'static [ArgSchema],
+                || function.arg_schema(),
+            )
+        });
+        if let Some(result) = crate::lift::lift_scalar_arguments(function, caps, args, schema, ctx)
+        {
+            return result;
+        }
+    }
+
+    // Central argument validation (includes min-arity check)
+    {
+        use crate::args::{ValidationOptions, validate_and_prepare_inline};
+        let schema = validation_schema.unwrap_or_else(|| {
+            crate::external_callbacks::dispatch_metadata(
+                function,
+                || &[] as &'static [ArgSchema],
+                || function.arg_schema(),
+            )
+        });
+        if let Err(e) = validate_and_prepare_inline(
+            args,
+            schema,
+            ValidationOptions {
+                warn_only: false,
+                min_args: crate::external_callbacks::dispatch_metadata(
+                    function,
+                    || 0,
+                    || function.min_args(),
+                ),
+            },
+        ) {
+            return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(e)));
+        }
+    }
+
+    function
+        .eval(args, ctx)
+        .map(|result| function.apply_format_propagation(result))
 }
 
 #[cfg(test)]

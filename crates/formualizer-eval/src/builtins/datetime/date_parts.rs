@@ -427,6 +427,16 @@ impl Function for YearFracFn {
                 LiteralValue::Error(e) => {
                     return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(e)));
                 }
+                // Numeric text converts as in any numeric argument:
+                // `YEARFRAC(1,400,"1")` is basis 1.
+                text @ LiteralValue::Text(_) => {
+                    match crate::coercion::to_number_arg(&text, system) {
+                        Ok(n) => n.trunc() as i64,
+                        Err(e) => {
+                            return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(e)));
+                        }
+                    }
+                }
                 _ => {
                     return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
                         ExcelError::new(ExcelErrorKind::Value),

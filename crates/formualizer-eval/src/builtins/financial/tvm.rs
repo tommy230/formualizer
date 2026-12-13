@@ -17,13 +17,14 @@ use formualizer_macros::func_caps;
 /// Excel has no separate date type on the sheet: a date cell holds a number
 /// and is only *formatted* as a date, so every date/time literal reaching a
 /// financial builtin must coerce to its serial in the workbook's date system.
-/// This delegates to the crate-central [`crate::coercion::to_serial_strict`]
-/// rather than re-implementing the value -> number policy locally; the old
+/// This delegates to the crate-central [`crate::coercion::to_number_arg`]
+/// (which also reads numeric and date text, `FV("5%",10,-100)`) rather than
+/// re-implementing the value -> number policy locally; the old
 /// private `coerce_literal_num`/`coerce_literal_date_serial` pair silently
 /// dropped `Date`/`DateTime`/`Time`/`Duration` cells (see #328).
 fn coerce_num(arg: &ArgumentHandle) -> Result<f64, ExcelError> {
     let v = arg.value()?.into_literal();
-    to_serial_strict(&v, arg.date_system())
+    crate::coercion::to_number_arg(&v, arg.date_system())
 }
 
 /// Excel truncates date serials to whole days inside XNPV/XIRR: a cell holding

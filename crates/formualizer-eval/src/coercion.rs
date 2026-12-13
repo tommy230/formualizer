@@ -64,9 +64,10 @@ pub(crate) fn date_text_serial(system: DateSystem, text: &str) -> Option<f64> {
 /// As [`to_number_lenient`], except that date-bearing literals are converted
 /// to serials in the workbook's date system, and text that is not a number is
 /// parsed as date/time text (`"10/26/1999"`, `"1999-10-27"`), as Excel's date
-/// functions do (`YEAR("10/26/1999")` is 1999). The text parse is the one the
-/// arithmetic operators use, so `YEAR(A1)` and `A1+0` agree on what a date
-/// text cell means.
+/// functions do (`YEAR("10/26/1999")` is 1999). Numeric text is read with the
+/// cell-entry grammar (`"1,000"`, `"$45000"`, `"(3)"`, `"1 1/2"`) first. Both
+/// parses are the ones the arithmetic operators use, so `YEAR(A1)` and `A1+0`
+/// agree on what a text cell means.
 pub fn to_serial_lenient(value: &LiteralValue, system: DateSystem) -> Result<f64, ExcelError> {
     match value {
         LiteralValue::Date(_)
@@ -77,7 +78,7 @@ pub fn to_serial_lenient(value: &LiteralValue, system: DateSystem) -> Result<f64
                 .with_message("Cannot convert to date/time serial")
         }),
         LiteralValue::Text(s) => crate::locale::Locale::invariant()
-            .parse_number_invariant(s)
+            .parse_formatted_number(s)
             .or_else(|| date_text_serial(system, s))
             .ok_or_else(|| {
                 ExcelError::new(ExcelErrorKind::Value)
@@ -114,6 +115,27 @@ pub(crate) fn to_serial_strict(
     }
 }
 
+/// A scalar numeric argument of a function that does not take arrays, such
+/// as FV's `rate` or PRICE's `settlement`.
+///
+/// Excel converts text in such an argument as it would in a cell: numeric
+/// text with the cell-entry grammar (`FV("5%",10,-100)` uses a rate of 0.05)
+/// and date/time text to its serial, exactly as the arithmetic operators do;
+/// other text is `#VALUE!`. Date-bearing literals are serials in `system`
+/// ([`to_serial_strict`]).
+pub(crate) fn to_number_arg(value: &LiteralValue, system: DateSystem) -> Result<f64, ExcelError> {
+    match value {
+        LiteralValue::Text(_) => {
+            to_arithmetic_number_with_locale(value, &crate::locale::Locale::invariant(), system)
+                .map_err(|_| {
+                    ExcelError::new(ExcelErrorKind::Value)
+                        .with_message("Cannot convert text argument to number")
+                })
+        }
+        _ => to_serial_strict(value, system),
+    }
+}
+
 /// Context-aware lenient numeric coercion using locale.
 pub fn to_number_lenient_with_locale(
     value: &LiteralValue,
@@ -131,7 +153,9 @@ pub fn to_number_lenient_with_locale(
 /// Numeric coercion for arithmetic operators.
 ///
 /// This deliberately extends only the operator boundary: numeric text is
-/// parsed first using the engine's invariant locale, then date/time text is
+/// parsed first with Excel's cell-entry grammar
+/// ([`Locale::parse_formatted_number`](crate::locale::Locale::parse_formatted_number):
+/// `"1,000"+0` is 1000, `"(3)"+0` is -3, `"1 1/2"+0` is 1.5), then date/time text is
 /// parsed by `formualizer-common` and encoded in the workbook's date system.
 /// Aggregate arguments, comparisons, criteria, and functions such as `N`
 /// continue to use their existing coercion policies.
