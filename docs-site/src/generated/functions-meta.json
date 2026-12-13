@@ -11409,7 +11409,7 @@
     "shortSummary": "Returns the average of cells that satisfy a single criterion.",
     "signature": "=AVERAGEIF(range, criteria, [average_range])",
     "typeName": "AverageIfFn",
-    "uniqueShare": 0.3677685950413223,
+    "uniqueShare": 0.3904382470119522,
     "variadic": false
   },
   "math/averageifs": {
@@ -11504,7 +11504,7 @@
     "shortSummary": "Returns the average of cells that satisfy multiple criteria.",
     "signature": "=AVERAGEIFS(average_range, criteria_range1, criteria1, [(criteria_range2, criteria2), ...])",
     "typeName": "AverageIfsFn",
-    "uniqueShare": 0.30275229357798167,
+    "uniqueShare": 0.3303964757709251,
     "variadic": true
   },
   "math/base": {
@@ -14193,7 +14193,7 @@
     "shortSummary": "Adds values that satisfy a single criterion.",
     "signature": "=SUMIF(range, criteria, [sum_range])",
     "typeName": "SumIfFn",
-    "uniqueShare": 0.34913793103448276,
+    "uniqueShare": 0.37344398340248963,
     "variadic": false
   },
   "math/sumifs": {
@@ -14288,7 +14288,7 @@
     "shortSummary": "Adds values that satisfy multiple criteria.",
     "signature": "=SUMIFS(sum_range, criteria_range1, criteria1, [(criteria_range2, criteria2), ...])",
     "typeName": "SumIfsFn",
-    "uniqueShare": 0.2857142857142857,
+    "uniqueShare": 0.3150684931506849,
     "variadic": true
   },
   "math/sumproduct": {

@@ -940,3 +940,241 @@ fn criteria_numeric_text_and_range_shapes() {
         assert_eq!(actual, expected, "{formula}");
     }
 }
+
+/// Excel: SUMIF(S) and AVERAGEIF(S) return the error of a matched cell of the
+/// summed (averaged) range; errors in rows the criteria reject are ignored.
+/// `=SUMIF(A1:A3,">0",B1:B3)` with `B2 = #DIV/0!` and `A2 > 0` is `#DIV/0!`.
+/// A: keys 1..6; B: 10, #DIV/0!, 30, #N/A, 50, "x".
+#[test]
+fn matched_sum_range_errors_propagate() {
+    for family in [false, true] {
+        let mut e = engine(family);
+        let b = [
+            LiteralValue::Number(10.0),
+            LiteralValue::Error(ExcelError::new_div()),
+            LiteralValue::Number(30.0),
+            LiteralValue::Error(ExcelError::new_na()),
+            LiteralValue::Number(50.0),
+            LiteralValue::Text("x".into()),
+        ];
+        for (i, v) in b.into_iter().enumerate() {
+            let r = i as u32 + 1;
+            e.set_cell_value("Sheet1", r, 1, LiteralValue::Number(r as f64))
+                .unwrap();
+            e.set_cell_value("Sheet1", r, 2, v).unwrap();
+        }
+        // A formula error in the summed range propagates as well.
+        e.set_cell_formula("Sheet1", 7, 1, parse("=7").unwrap())
+            .unwrap();
+        e.set_cell_formula("Sheet1", 7, 2, parse("=SQRT(-1)").unwrap())
+            .unwrap();
+        let cases: &[(&str, LiteralValue)] = &[
+            // Matched #DIV/0! (row 2) comes first.
+            (
+                "=SUMIF(A1:A6,\">0\",B1:B6)",
+                LiteralValue::Error(ExcelError::new_div()),
+            ),
+            (
+                "=SUMIFS(B1:B6,A1:A6,\">0\")",
+                LiteralValue::Error(ExcelError::new_div()),
+            ),
+            (
+                "=AVERAGEIF(A1:A6,\">0\",B1:B6)",
+                LiteralValue::Error(ExcelError::new_div()),
+            ),
+            (
+                "=AVERAGEIFS(B1:B6,A1:A6,\">0\")",
+                LiteralValue::Error(ExcelError::new_div()),
+            ),
+            // Only row 4 (#N/A) is matched among the errors.
+            (
+                "=SUMIF(A1:A6,\">2\",B1:B6)",
+                LiteralValue::Error(ExcelError::new_na()),
+            ),
+            (
+                "=SUMIFS(B1:B6,A1:A6,\">2\",A1:A6,\"<5\")",
+                LiteralValue::Error(ExcelError::new_na()),
+            ),
+            // Errors in unmatched rows are ignored; text is skipped.
+            (
+                "=SUMIF(A1:A6,\"<>2\",B1:B6)",
+                LiteralValue::Error(ExcelError::new_na()),
+            ),
+            ("=SUMIF(A1:A6,5,B1:B6)", LiteralValue::Number(50.0)),
+            ("=SUMIFS(B1:B6,A1:A6,\">4\")", LiteralValue::Number(50.0)),
+            ("=AVERAGEIF(A1:A6,\"<2\",B1:B6)", LiteralValue::Number(10.0)),
+            ("=SUMIF(A1:A6,\">10\",B1:B6)", LiteralValue::Number(0.0)),
+            (
+                "=AVERAGEIFS(B1:B6,A1:A6,\">10\")",
+                LiteralValue::Error(ExcelError::new_div()),
+            ),
+            // Whole columns, and a formula error cell.
+            (
+                "=SUMIF(A:A,\">6\",B:B)",
+                LiteralValue::Error(ExcelError::new_num()),
+            ),
+            (
+                "=SUMIFS(B:B,A:A,\">2\")",
+                LiteralValue::Error(ExcelError::new_na()),
+            ),
+            // COUNTIF(S) never read the sum range.
+            (
+                "=COUNTIFS(A1:A6,\">0\",B1:B6,\"<>\")",
+                LiteralValue::Number(6.0),
+            ),
+        ];
+        let formulas: Vec<String> = cases.iter().map(|(f, _)| f.to_string()).collect();
+        let got = eval_all(&mut e, &formulas);
+        for ((f, want), got) in cases.iter().zip(got) {
+            match (want, &got) {
+                (LiteralValue::Error(w), LiteralValue::Error(g)) => {
+                    assert_eq!(w.kind, g.kind, "{f} (family={family})")
+                }
+                _ => assert_eq!(&got, want, "{f} (family={family})"),
+            }
+        }
+    }
+}
+
+/// Excel reports the first matched error of the summed range in row-major
+/// order: with `B1 = #DIV/0!` and `A2 = #N/A` in a 2x2 range, B1 (row 1)
+/// wins over A2 (row 2) though column A comes first. C1:D2 holds the keys.
+#[test]
+fn matched_sum_range_error_is_first_in_row_major_order() {
+    for family in [false, true] {
+        let mut e = engine(family);
+        e.set_cell_value("Sheet1", 1, 1, LiteralValue::Number(1.0))
+            .unwrap();
+        e.set_cell_value("Sheet1", 1, 2, LiteralValue::Error(ExcelError::new_div()))
+            .unwrap();
+        e.set_cell_value("Sheet1", 2, 1, LiteralValue::Error(ExcelError::new_na()))
+            .unwrap();
+        e.set_cell_value("Sheet1", 2, 2, LiteralValue::Number(2.0))
+            .unwrap();
+        for (r, c, key) in [(1, 3, 1.0), (1, 4, 2.0), (2, 3, 3.0), (2, 4, 4.0)] {
+            e.set_cell_value("Sheet1", r, c, LiteralValue::Number(key))
+                .unwrap();
+        }
+        let cases: &[(&str, ExcelError)] = &[
+            // Both errors matched: B1 (row 1) comes first.
+            ("=SUMIF(C1:D2,\">0\",A1:B2)", ExcelError::new_div()),
+            ("=SUMIFS(A1:B2,C1:D2,\">0\")", ExcelError::new_div()),
+            ("=AVERAGEIF(C1:D2,\">0\",A1:B2)", ExcelError::new_div()),
+            ("=AVERAGEIFS(A1:B2,C1:D2,\">0\")", ExcelError::new_div()),
+            // B1's key (2) rejected: A2's #N/A is the only matched error.
+            ("=SUMIF(C1:D2,\"<>2\",A1:B2)", ExcelError::new_na()),
+            ("=SUMIFS(A1:B2,C1:D2,\"<>2\")", ExcelError::new_na()),
+        ];
+        let formulas: Vec<String> = cases.iter().map(|(f, _)| f.to_string()).collect();
+        let got = eval_all(&mut e, &formulas);
+        for ((f, want), got) in cases.iter().zip(got) {
+            match &got {
+                LiteralValue::Error(g) => assert_eq!(g.kind, want.kind, "{f} (family={family})"),
+                other => panic!("{f} (family={family}): expected {want:?}, got {other:?}"),
+            }
+        }
+    }
+}
+
+/// A family run of SUMIF/AVERAGEIFS (the criteria kernel) over a target
+/// range holding an error: members whose criteria select the error row
+/// return it, the others sum as before, on and off the kernel.
+#[test]
+fn family_kernel_propagates_matched_target_errors() {
+    let run = |family: bool| -> Vec<LiteralValue> {
+        let mut e = engine(family);
+        for r in 1..=40u32 {
+            e.set_cell_value("Sheet1", r, 1, LiteralValue::Number(r as f64))
+                .unwrap();
+            let v = if r == 17 {
+                LiteralValue::Error(ExcelError::new_div())
+            } else {
+                LiteralValue::Number(r as f64 * 0.5)
+            };
+            e.set_cell_value("Sheet1", r, 2, v).unwrap();
+        }
+        let mut cells = Vec::new();
+        for r in 1..=30u32 {
+            e.set_cell_value("Sheet1", r, 4, LiteralValue::Number(r as f64))
+                .unwrap();
+            for (k, f) in [
+                "=SUMIF($A$1:$A$40,\">\"&D{r},$B$1:$B$40)",
+                "=AVERAGEIFS($B$1:$B$40,$A$1:$A$40,\"<=\"&D{r})",
+                "=SUMIFS($B$1:$B$40,$A$1:$A$40,D{r})",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let col = 6 + k as u32;
+                e.set_cell_formula(
+                    "Sheet1",
+                    r,
+                    col,
+                    parse(f.replace("{r}", &r.to_string())).unwrap(),
+                )
+                .unwrap();
+                cells.push((r, col));
+            }
+        }
+        e.evaluate_all().unwrap();
+        cells
+            .iter()
+            .map(|&(r, c)| e.get_cell_value("Sheet1", r, c).unwrap())
+            .collect()
+    };
+    let oracle = run(false);
+    assert_eq!(run(true), oracle);
+    let is_div = |v: &LiteralValue| matches!(v, LiteralValue::Error(e) if e.kind == formualizer_common::ExcelErrorKind::Div);
+    for r in 1..=30u32 {
+        let k = (r - 1) as usize * 3;
+        // `>r` selects row 17 for r < 17.
+        assert_eq!(is_div(&oracle[k]), r < 17, "SUMIF row {r}: {:?}", oracle[k]);
+        // `<=r` selects row 17 for r >= 17.
+        assert_eq!(is_div(&oracle[k + 1]), r >= 17, "AVERAGEIFS row {r}");
+        assert_eq!(is_div(&oracle[k + 2]), r == 17, "SUMIFS row {r}");
+        if r != 17 {
+            assert_eq!(oracle[k + 2], LiteralValue::Number(r as f64 * 0.5));
+        }
+    }
+}
+
+/// Excel reads a criteria operand as typed input: `"50%"` is 0.5 and
+/// `"1,000"` is 1000, plain or after an operator.
+/// A: 0.5, "50%", 1000, "1,000", 0.25, "abc"; B: bit weights.
+#[test]
+fn percent_and_grouped_number_criteria_are_numbers() {
+    for family in [false, true] {
+        let mut e = engine(family);
+        let a = [
+            LiteralValue::Number(0.5),
+            LiteralValue::Text("50%".into()),
+            LiteralValue::Number(1000.0),
+            LiteralValue::Text("1,000".into()),
+            LiteralValue::Number(0.25),
+            LiteralValue::Text("abc".into()),
+        ];
+        for (i, v) in a.into_iter().enumerate() {
+            let r = i as u32 + 1;
+            e.set_cell_value("Sheet1", r, 1, v).unwrap();
+            e.set_cell_value("Sheet1", r, 2, LiteralValue::Number((1u32 << i) as f64))
+                .unwrap();
+        }
+        let cases: &[(&str, f64)] = &[
+            ("=SUMIF(A1:A6,\"50%\",B1:B6)", 1.0 + 2.0),
+            ("=SUMIF(A1:A6,\"=50%\",B1:B6)", 1.0 + 2.0),
+            ("=COUNTIF(A1:A6,\">=50%\")", 2.0),
+            ("=SUMIFS(B1:B6,A1:A6,\"<50%\")", 16.0),
+            ("=SUMIF(A1:A6,\">1,000\",B1:B6)", 0.0),
+            ("=SUMIF(A1:A6,\">=1,000\",B1:B6)", 4.0),
+            ("=SUMIF(A1:A6,\"<>50%\",B1:B6)", 4.0 + 8.0 + 16.0 + 32.0),
+            ("=COUNTIF(A1:A6,\"<=-1,000\")", 0.0),
+            ("=MAXIFS(B1:B6,A1:A6,\"<1,000%\")", 16.0),
+            ("=AVERAGEIF(A1:A6,\">25%\",B1:B6)", 2.5),
+        ];
+        let formulas: Vec<String> = cases.iter().map(|(f, _)| f.to_string()).collect();
+        let got = eval_all(&mut e, &formulas);
+        for ((f, want), got) in cases.iter().zip(got) {
+            assert_eq!(got, LiteralValue::Number(*want), "{f} (family={family})");
+        }
+    }
+}

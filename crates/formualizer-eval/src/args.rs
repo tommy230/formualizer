@@ -327,9 +327,63 @@ fn parse_criteria_datetime(text: &str, system: DateSystem) -> Option<f64> {
     crate::coercion::date_text_serial(system, text)
 }
 
-/// A finite number operand of a criteria operator (`">=1e3"`, `"<>-2"`).
+/// A finite number operand of a criteria operator (`">=1e3"`, `"<>-2"`),
+/// read as Excel reads typed input: a percent (`"50%"` is 0.5) and en-US
+/// thousands separators (`"1,000"`, `">=-1,234.5"`, `"1,000%"`) included.
 fn parse_criteria_number(text: &str) -> Option<f64> {
-    text.parse::<f64>().ok().filter(|n| n.is_finite())
+    crate::locale::Locale::invariant()
+        .parse_number_invariant(text)
+        .or_else(|| parse_grouped_number(text))
+        .filter(|n| n.is_finite())
+}
+
+/// A number written with en-US thousands separators (`1,000`, `-12,345.5`,
+/// `1,000%`): a first group of one to three digits, then groups of exactly
+/// three. Plain numbers are left to `parse_number_invariant`.
+fn parse_grouped_number(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let (text, percent) = match text.strip_suffix('%') {
+        Some(rest) => (rest.trim_end(), true),
+        None => (text, false),
+    };
+    let (negative, text) = match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
+    };
+    let (int, frac) = match text.split_once('.') {
+        Some((int, frac)) => (int, Some(frac)),
+        None => (text, None),
+    };
+    let all_digits = |g: &str| g.bytes().all(|b| b.is_ascii_digit());
+    let mut groups = int.split(',');
+    let first = groups.next()?;
+    if !(1..=3).contains(&first.len()) || !all_digits(first) {
+        return None;
+    }
+    let mut digits = first.to_string();
+    let mut grouped = false;
+    for group in groups {
+        if group.len() != 3 || !all_digits(group) {
+            return None;
+        }
+        digits.push_str(group);
+        grouped = true;
+    }
+    if !grouped {
+        return None;
+    }
+    if let Some(frac) = frac {
+        if !all_digits(frac) {
+            return None;
+        }
+        digits.push('.');
+        digits.push_str(frac);
+    }
+    let n = digits.parse::<f64>().ok()?;
+    let n = if negative { -n } else { n };
+    let n = if percent { n / 100.0 } else { n };
+    n.is_finite().then_some(n)
 }
 
 pub fn validate_and_prepare<'a, 'b>(
